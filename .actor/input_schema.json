@@ -39,37 +39,6 @@
       "description": "Skip scraping comments from posts to speed up the process.",
       "default": false
     },
-    "searchQuery": {
-      "title": "🔍 Search Query",
-      "type": "string",
-      "description": "Search term to find posts, communities, or users. Leave empty to use Start URLs only.",
-      "editor": "textfield",
-      "default": ""
-    },
-    "searchPosts": {
-      "title": "📝 Search Posts",
-      "type": "boolean",
-      "description": "Search for posts matching the query.",
-      "default": false
-    },
-    "searchCommunities": {
-      "title": "🏠 Search Communities",
-      "type": "boolean",
-      "description": "Search for communities (subreddits) matching the query.",
-      "default": false
-    },
-    "searchComments": {
-      "title": "💭 Search Comments",
-      "type": "boolean",
-      "description": "Search for comments matching the query.",
-      "default": false
-    },
-    "ignoreStartUrls": {
-      "title": "🔄 Ignore Start URLs",
-      "type": "boolean",
-      "description": "Ignore Start URLs when using search (useful for pure search-based scraping).",
-      "default": false
-    },
     "sort": {
       "title": "📈 Sort Order",
       "type": "string",
@@ -99,49 +68,6 @@
       "type": "integer",
       "description": "Only scrape posts created within the last N days. Leave empty for no age limit.",
       "minimum": 1
-    },
-    "startPage": {
-      "title": "📄 Start Page",
-      "type": "integer",
-      "description": "Page number to start scraping from (1 = first page).",
-      "minimum": 1,
-      "default": 1
-    },
-    "endPage": {
-      "title": "📄 End Page",
-      "type": "integer",
-      "description": "Page number to stop scraping at. Leave empty for unlimited pages.",
-      "minimum": 1
-    },
-    "maxConcurrency": {
-      "title": "⚡ Max Concurrency",
-      "type": "integer",
-      "description": "Maximum number of concurrent requests. Higher values are faster but may hit rate limits.",
-      "minimum": 1,
-      "maximum": 50,
-      "default": 10
-    },
-    "maxRequestRetries": {
-      "title": "🔄 Max Retries",
-      "type": "integer",
-      "description": "Maximum number of retries for failed requests.",
-      "minimum": 0,
-      "maximum": 10,
-      "default": 3
-    },
-    "scrollTimeout": {
-      "title": "⏳ Scroll Timeout",
-      "type": "integer",
-      "description": "Timeout for scrolling operations in milliseconds.",
-      "minimum": 100,
-      "maximum": 10000,
-      "default": 400
-    },
-    "debugMode": {
-      "title": "🐛 Debug Mode",
-      "type": "boolean",
-      "description": "Enable detailed logging for debugging and troubleshooting.",
-      "default": false
     },
     "proxy": {
       "title": "🌐 Proxy Configuration",

@@ -1,47 +1,45 @@
 import { Actor } from "apify";
-import { CheerioCrawler } from "crawlee";
+import { HttpCrawler } from "crawlee";
 
 await Actor.init();
 console.log("Current run ID:", Actor.getEnv().actorRunId);
 
 // Get input
 const input = await Actor.getInput();
-const startUrls = input?.startUrls || [
-  { url: "https://www.reddit.com/r/all/" },
-];
+const startUrls = input?.startUrls?.length
+  ? input.startUrls
+  : [{ url: "https://www.reddit.com/r/all/" }];
 const skipUserPosts = false; //input?.skipUserPosts === true;
 // const skipCommunity = input?.skipCommunity === true;
-const ignoreStartUrls = input?.ignoreStartUrls === true;
-const searches = input?.searches || [];
-const searchPosts = input?.searchPosts !== false; // default true
-const searchCommunities = input?.searchCommunities === true;
-const searchUsers = input?.searchUsers === true;
-const searchComments = input?.searchComments === true;
 const sort = input?.sort || "new";
 const time = input?.time || "all";
-const includeNSFW = input?.includeNSFW !== false; // default true
-const maxItems = input?.maxPostCount || 10; // max PostCount
-const maxPostCount = input?.maxPostCount || 10; // max PostCount
-const maxComments = input?.maxCommentsPerPost !== undefined ? input.maxCommentsPerPost : 10;
-const maxCommunitiesCount =
-  input?.maxCommunitiesCount !== undefined ? input.maxCommunitiesCount : 2;
-const maxUserCount = input?.maxUserCount !== undefined ? input.maxUserCount : 2;
-const postDateLimit = input?.postDateLimit || null;
-const maxPostAgeDays = input?.maxPostAgeDays !== undefined ? input.maxPostAgeDays : null;
-const debugMode = input?.debugMode === true;
-const startPage = input?.startPage || 1;
-const endPage = input?.endPage || null;
+const includeNSFW = input?.includeNSFW === true;
+const maxItems = null;
+const maxPostCount = Number.isFinite(input?.maxPostCount)
+  ? input.maxPostCount
+  : 10;
+const maxComments = Number.isFinite(input?.maxCommentsPerPost)
+  ? input.maxCommentsPerPost
+  : 10;
+const maxCommunitiesCount = maxPostCount;
+const postDateLimit = null;
+const maxPostAgeDays = Number.isFinite(input?.maxPostAgeDays)
+  ? input.maxPostAgeDays
+  : null;
+const debugMode = false;
+const startPage = 1;
+const endPage = null;
 const skipComments = input?.skipComments === true;
-const maxRequestRetries = input?.maxRequestRetries || 3;
-const maxConcurrency = input?.maxConcurrency || 10;
+const maxRequestRetries = 3;
+const maxConcurrency = 10;
 const proxyInput = input?.proxy || {
   useApifyProxy: true,
   apifyProxyGroups: ["RESIDENTIAL"],
 };
-const scrollTimeout = (input?.scrollTimeout || 40) * 1000; // Convert seconds to milliseconds
+const useOldReddit = true;
 
 // Validate input
-if (!ignoreStartUrls && (!startUrls?.length || !Array.isArray(startUrls))) {
+if (!startUrls?.length || !Array.isArray(startUrls)) {
   throw new Error("Invalid or missing startUrls in input");
 }
 
@@ -62,27 +60,16 @@ if (debugMode) {
         startUrls: startUrls.length,
         // skipUserPosts,
         // skipCommunity,
-        ignoreStartUrls,
-        searches,
-        searchPosts,
-        searchCommunities,
-        searchUsers,
-        searchComments,
         sort,
         time,
         includeNSFW,
         maxPostCount,
         maxCommentsPerPost:maxComments,
         // maxCommunitiesCount,
-        // maxUserCount,
         postDateLimit,
         maxPostAgeDays,
-        startPage,
-        endPage,
         skipComments,
-        maxRequestRetries,
-        maxConcurrency,
-        scrollTimeout,
+        useOldReddit,
         proxyInput,
       },
       null,
@@ -91,15 +78,125 @@ if (debugMode) {
   );
 }
 
+const REDDIT_ORIGIN = useOldReddit
+  ? "https://old.reddit.com"
+  : "https://www.reddit.com";
+const OUTPUT_REDDIT_ORIGIN = "https://www.reddit.com";
+
+const USER_AGENTS = [
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+];
+
+function getSessionUserAgent(session) {
+  if (!session) {
+    return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+  }
+  if (!session.userData.userAgent) {
+    session.userData.userAgent =
+      USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+  }
+  return session.userData.userAgent;
+}
+
+function toAbsoluteRedditUrl(rawUrl) {
+  if (!rawUrl) return null;
+  const trimmed = String(rawUrl).trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("/")) {
+    return `https://www.reddit.com${trimmed}`;
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) {
+    if (/^(r|u|user)\//i.test(trimmed)) {
+      return `https://www.reddit.com/${trimmed}`;
+    }
+  }
+
+  return trimmed;
+}
+
+function normalizeRedditBaseUrl(rawUrl) {
+  const absolute = toAbsoluteRedditUrl(rawUrl);
+  if (!absolute) return null;
+
+  try {
+    const url = new URL(absolute);
+    if (!/reddit\.com$/i.test(url.hostname)) return null;
+
+    if (useOldReddit) {
+      url.hostname = "old.reddit.com";
+    } else if (url.hostname === "old.reddit.com") {
+      url.hostname = "www.reddit.com";
+    }
+
+    url.search = "";
+    url.hash = "";
+
+    if (url.pathname.endsWith(".json")) {
+      url.pathname = url.pathname.replace(/\.json$/i, "");
+    }
+
+    url.pathname = url.pathname.replace(/\/$/, "");
+    return url.toString();
+  } catch {
+    return absolute;
+  }
+}
+
+function buildJsonUrl(rawUrl, extraParams = {}) {
+  const absolute = toAbsoluteRedditUrl(rawUrl);
+  if (!absolute) return null;
+
+  try {
+    const url = new URL(absolute);
+    if (useOldReddit) {
+      url.hostname = "old.reddit.com";
+    } else if (url.hostname === "old.reddit.com") {
+      url.hostname = "www.reddit.com";
+    }
+
+    if (!url.pathname.endsWith(".json")) {
+      url.pathname = url.pathname.replace(/\/$/, "") + ".json";
+    }
+
+    url.searchParams.set("raw_json", "1");
+    for (const [key, value] of Object.entries(extraParams)) {
+      if (value !== undefined && value !== null && value !== "") {
+        url.searchParams.set(key, String(value));
+      }
+    }
+
+    return url.toString();
+  } catch {
+    return absolute;
+  }
+}
+
+function buildListingUrl(baseUrl, { sort: sortParam, time: timeParam, after } = {}) {
+  const url = buildJsonUrl(baseUrl);
+  if (!url) return null;
+
+  const parsed = new URL(url);
+  if (sortParam) parsed.searchParams.set("sort", sortParam);
+  if (sortParam === "top" && timeParam && timeParam !== "all") {
+    parsed.searchParams.set("t", timeParam);
+  }
+  if (after) parsed.searchParams.set("after", after);
+
+  return parsed.toString();
+}
+
 // Initialize request queue
 const requestQueue = await Actor.openRequestQueue();
 let totalPostsScraped = 0;
-let totalCommunitiesScraped = 0;
-let totalUsersScraped = 0;
 let totalCommentsScraped = 0;
 let totalItemsPushed = 0;
 
-const effectiveStartUrls = !ignoreStartUrls ? startUrls.filter(urlObj => {
+const effectiveStartUrls = startUrls.filter(urlObj => {
   let url = typeof urlObj === "string" ? urlObj : urlObj.url;
   if (!url?.includes("reddit.com")) return false;
   
@@ -110,7 +207,7 @@ const effectiveStartUrls = !ignoreStartUrls ? startUrls.filter(urlObj => {
   // if (isCommunity && skipCommunity) return false;
   
   return true;
-}) : [];
+});
 
 const totalValidUrls = effectiveStartUrls.length || 1;
 const postsPerUrl = Math.ceil(maxPostCount / totalValidUrls);
@@ -122,6 +219,7 @@ const postsMap = new Map();
 
 // Helper function to check if we can push more items
 function canPushMoreItems() {
+  if (maxItems === null) return true;
   return totalItemsPushed < maxItems;
 }
 function canPushMoreCommentsItems(postId) {
@@ -229,166 +327,110 @@ function meetsFilterPostDays(post) {
   return meetsCriteria;
 }
 
-// Handle search mode
-if (searches && Array.isArray(searches) && searches.length > 0) {
-  for (const searchQuery of searches) {
-    const query =
-      typeof searchQuery === "string"
-        ? searchQuery
-        : searchQuery.query || searchQuery.url;
-    if (!query) continue;
+// Handle start URLs
+for (const urlObj of startUrls) {
+  const rawUrl = typeof urlObj === "string" ? urlObj : urlObj.url;
+  const absoluteUrl = toAbsoluteRedditUrl(rawUrl);
+  if (!absoluteUrl || !absoluteUrl.includes("reddit.com")) continue;
 
-    console.log(`Search mode activated for query: "${query}"`);
+  // Detect URL type
+  const isPost = absoluteUrl.includes("/comments/");
+  const isUser = absoluteUrl.includes("/user/") || absoluteUrl.includes("/u/");
+  const isCommunity = absoluteUrl.includes("/r/") && !isPost;
 
-    if (searchPosts) {
-      let searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        query
-      )}&type=link&sort=${sort}`;
-      if (sort === "top" && time !== "all") {
-        searchUrl += `&t=${time}`;
-      }
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: 1,
-          type: "search_posts",
-          query: query,
-        },
-      });
-      console.log("Added search posts URL");
-    }
-
-    if (searchCommunities) {
-      const searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        query
-      )}&type=sr&sort=${sort}`;
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: 1,
-          type: "search_communities",
-          query: query,
-        },
-      });
-      console.log("Added search communities URL");
-    }
-
-    if (searchUsers) {
-      const searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        query
-      )}&type=user`;
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: 1,
-          type: "search_users",
-          query: query,
-        },
-      });
-      console.log("Added search users URL");
-    }
-
-    if (searchComments) {
-      const searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        query
-      )}&type=comment&sort=${sort}`;
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: 1,
-          type: "search_comments",
-          query: query,
-        },
-      });
-      console.log("Added search comments URL");
-    }
+  if (isUser && skipUserPosts) {
+    console.log(`Skipping user URL: ${absoluteUrl}`);
+    continue;
   }
-}
 
-// Handle start URLs if not ignored
-if (!ignoreStartUrls) {
-  for (const urlObj of startUrls) {
-    let url = typeof urlObj === "string" ? urlObj : urlObj.url;
+  // if (isCommunity && skipCommunity) {
+  //   console.log(`Skipping community URL: ${absoluteUrl}`);
+  //   continue;
+  // }
 
-    if (url?.includes("reddit.com")) {
-      url = url.replace(/\/$/, "");
+  const baseUrl = normalizeRedditBaseUrl(absoluteUrl);
+  if (!baseUrl) continue;
 
-      // Detect URL type
-      const isPost = url.includes("/comments/");
-      const isUser = url.includes("/user/") || url.includes("/u/");
-      const isCommunity = url.includes("/r/") && !isPost;
+  let requestUrl = buildJsonUrl(baseUrl);
+  if (isCommunity) {
+    requestUrl = buildListingUrl(baseUrl, { sort, time });
+  }
 
-      if (isUser && skipUserPosts) {
-        console.log(`Skipping user URL: ${url}`);
-        continue;
-      }
+  await requestQueue.addRequest({
+    url: requestUrl,
+    userData: {
+      page: startPage,
+      baseUrl,
+      isPost,
+      isUser,
+      isCommunity,
+      type: isUser ? "user" : isPost ? "post" : "community",
+    },
+  });
 
-      // if (isCommunity && skipCommunity) {
-      //   console.log(`Skipping community URL: ${url}`);
-      //   continue;
-      // }
-
-      if (!url.endsWith(".json")) {
-        url = `${url}.json`;
-      }
-
-      if (isCommunity && !url.includes("?")) {
-        url = `${url}?sort=${sort}`;
-        if (sort === "top" && time !== "all") {
-          url += `&t=${time}`;
-        }
-      }
-
-      await requestQueue.addRequest({
-        url,
-        userData: {
-          page: startPage,
-          baseUrl: url.split("?")[0].replace(".json", ""),
-          isPost,
-          isUser,
-          isCommunity,
-          type: isUser ? "user" : isPost ? "post" : "community",
-        },
-      });
-
-      if (debugMode) {
-        console.log(
-          `Added URL: ${url} (Type: ${
-            isUser ? "user" : isPost ? "post" : "community"
-          })`
-        );
-      }
-    }
+  if (debugMode) {
+    console.log(
+      `Added URL: ${requestUrl} (Type: ${
+        isUser ? "user" : isPost ? "post" : "community"
+      })`
+    );
   }
 }
 
 // Create proxy configuration
 const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
 
-// Create CheerioCrawler
-const crawler = new CheerioCrawler({
+// Create HttpCrawler
+const crawler = new HttpCrawler({
   proxyConfiguration,
   requestQueue,
   maxRequestRetries,
   maxConcurrency,
+  useSessionPool: true,
+  persistCookiesPerSession: true,
+  sessionPoolOptions: {
+    maxPoolSize: Math.max(20, maxConcurrency * 2),
+    sessionOptions: {
+      maxUsageCount: 50,
+    },
+  },
 
   additionalMimeTypes: ["application/json"],
 
   preNavigationHooks: [
-    async ({ request }) => {
+    async ({ request, session }) => {
+      const userAgent = getSessionUserAgent(session);
       request.headers = {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        ...(request.headers || {}),
+        "User-Agent": userAgent,
         Accept: "application/json, text/plain, */*",
         "Accept-Language": "en-US,en;q=0.9",
         "Accept-Encoding": "gzip, deflate, br",
-        Referer: "https://www.reddit.com/",
-        Origin: "https://www.reddit.com",
+        Referer: `${REDDIT_ORIGIN}/`,
+        Origin: REDDIT_ORIGIN,
       };
     },
   ],
 
-  requestHandler: async ({ request, json, log }) => {
+  requestHandler: async ({ request, json, log, response, session }) => {
+    const statusCode = response?.statusCode;
+    if (statusCode === 404) {
+      log.warning(`Not found (404): ${request.url}`);
+      return;
+    }
+
+    if (statusCode && [401, 403, 429, 503].includes(statusCode)) {
+      if (session) session.markBad();
+      throw new Error(`Blocked with status ${statusCode}`);
+    }
+
+    if (!json) {
+      if (session) session.markBad();
+      throw new Error(`Missing JSON response for ${request.url}`);
+    }
+
+    if (session) session.markGood();
+
     if (debugMode) {
       log.info(`Processing ${request.url} (Type: ${request.userData.type})`);
     } else {
@@ -408,18 +450,6 @@ const crawler = new CheerioCrawler({
           break;
         case "user":
           await handleUserPosts(json, request, log);
-          break;
-        case "search_posts":
-          await handleSearchPosts(json, request, log);
-          break;
-        case "search_communities":
-          await handleSearchCommunities(json, request, log);
-          break;
-        case "search_users":
-          await handleSearchUsers(json, request, log);
-          break;
-        case "search_comments":
-          await handleSearchComments(json, request, log);
           break;
         case "comments":
           await handleComments(json, request, log);
@@ -500,10 +530,11 @@ async function handlePost(json, request, log) {
 
   const post = extractPostData(postData);
 
-  // Store post in map
   if (canPushMoreItems()) {
     await Actor.pushData(post);
     totalItemsPushed++;
+    totalPostsScraped++;
+    incrementUrlPostCount(request.userData.baseUrl);
   } else {
     return;
   }
@@ -514,7 +545,7 @@ async function handlePost(json, request, log) {
 
   // Scrape comments only if maxComments > 0 and not skipping
   if (!skipComments && maxComments > 0 && postData.permalink) {
-    const commentsUrl = `https://www.reddit.com${postData.permalink}.json`;
+    const commentsUrl = buildJsonUrl(postData.permalink);
     await requestQueue.addRequest({
       url: commentsUrl,
       userData: {
@@ -526,13 +557,6 @@ async function handlePost(json, request, log) {
     });
     if (debugMode) {
       log.info(`Added comments URL for post: ${postData.title}`);
-    }
-  } else {
-    // If not scraping comments, push post immediately
-    if (canPushMoreItems()) {
-      await Actor.pushData(post);
-      totalItemsPushed++;
-      postsMap.delete(postData.id);
     }
   }
 }
@@ -605,7 +629,7 @@ async function handleComments(json, request, log) {
           id: data.name || null,
           parsedId: data.id || null,
           url: data.permalink
-            ? `https://www.reddit.com${data.permalink}`
+            ? `${OUTPUT_REDDIT_ORIGIN}${data.permalink}`
             : null,
           postId: `t3_${postId}`,
           parentId: data.parent_id || null,
@@ -653,19 +677,31 @@ async function handleComments(json, request, log) {
 
   const extractedComments = flattenComments(comments).slice(0, maxComments); // defensive slice
   const commentCount = extractedComments.length;
+  let pushedCount = 0;
 
   // Then push comments up to the limit
   for (const comment of extractedComments) {
+    if (!canPushMoreItems()) {
+      log.info(
+        `Reached maxItems limit (${maxItems ?? "unlimited"}). Stopping comment push.`
+      );
+      break;
+    }
     if (!canPushMoreCommentsItems(postId)) {
-      log.info(`Reached maxItems limit (${maxItems}). Stopping comment push.`);
+      log.info(
+        `Reached maxComments per post limit (${maxComments}) for post ${postId}.`
+      );
       break;
     }
     await Actor.pushData(comment);
+    totalItemsPushed++;
+    totalCommentsScraped++;
+    pushedCount++;
     incrementCommentCountLimit(postId);
   }
 
   log.info(
-    `Extracted ${commentCount} comments for post: ${postTitle} (Total comments: ${totalCommentsScraped}, Total items: ${totalItemsPushed}/${maxItems})`
+    `Extracted ${pushedCount}/${commentCount} comments for post: ${postTitle} (Total comments: ${totalCommentsScraped}, Total items: ${totalItemsPushed}/${maxItems ?? "unlimited"})`
   );
 }
 
@@ -682,10 +718,7 @@ async function handleCommunityListing(json, request, log) {
       // Don't scrape, just paginate to reach startPage
       const after = json?.data?.after;
       if (after) {
-        let nextUrl = `${baseUrl}.json?sort=${sort}&after=${after}`;
-        if (sort === "top" && time !== "all") {
-          nextUrl += `&t=${time}`;
-        }
+        const nextUrl = buildListingUrl(baseUrl, { sort, time, after });
         await requestQueue.addRequest({
           url: nextUrl,
           userData: {
@@ -730,7 +763,7 @@ async function handleCommunityListing(json, request, log) {
     let postCount = 0;
     for (const child of children) {
       if (!canPushMoreItems()) {
-        log.info(`Reached maxItems limit (${maxItems}). Stopping.`);
+        log.info(`Reached maxItems limit (${maxItems ?? "unlimited"}). Stopping.`);
         break;
       }
       if (!canUrlScrapeMorePosts(baseUrl)) {
@@ -776,7 +809,7 @@ async function handleCommunityListing(json, request, log) {
   
       // Scrape comments only if maxComments > 0 and not skipping
       if (!skipComments && maxComments > 0 && post.permalink) {
-        const commentsUrl = `https://www.reddit.com${post.permalink}.json`;
+        const commentsUrl = buildJsonUrl(post.permalink);
         await requestQueue.addRequest({
           url: commentsUrl,
           userData: {
@@ -798,7 +831,7 @@ async function handleCommunityListing(json, request, log) {
   
     const urlCount = urlPostCounts.get(baseUrl) || 0;
     log.info(
-      `Extracted ${postCount} posts from page ${currentPage} (URL: ${urlCount}/${postsPerUrl}, Total: ${totalPostsScraped}/${maxPostCount}, Items: ${totalItemsPushed}/${maxItems})`
+      `Extracted ${postCount} posts from page ${currentPage} (URL: ${urlCount}/${postsPerUrl}, Total: ${totalPostsScraped}/${maxPostCount}, Items: ${totalItemsPushed}/${maxItems ?? "unlimited"})`
     );
   
     // Handle pagination
@@ -806,10 +839,7 @@ async function handleCommunityListing(json, request, log) {
       const after = data.after;
   
       if (after && (endPage === null || currentPage < endPage)) {
-        let nextUrl = `${baseUrl}.json?sort=${sort}&after=${after}`;
-        if (sort === "top" && time !== "all") {
-          nextUrl += `&t=${time}`;
-        }
+        const nextUrl = buildListingUrl(baseUrl, { sort, time, after });
   
         await requestQueue.addRequest({
           url: nextUrl,
@@ -848,7 +878,7 @@ async function handleUserPosts(json, request, log) {
     // Don't scrape, just paginate to reach startPage
     const after = json?.data?.after;
     if (after) {
-      const nextUrl = `${baseUrl}.json?after=${after}`;
+      const nextUrl = buildListingUrl(baseUrl, { after });
       await requestQueue.addRequest({
         url: nextUrl,
         userData: {
@@ -935,7 +965,7 @@ async function handleUserPosts(json, request, log) {
 
     // Scrape comments only if maxComments > 0 and not skipping
     if (!skipComments && maxComments > 0 && post.permalink) {
-      const commentsUrl = `https://www.reddit.com${post.permalink}.json`;
+      const commentsUrl = buildJsonUrl(post.permalink);
       await requestQueue.addRequest({
         url: commentsUrl,
         userData: {
@@ -965,7 +995,7 @@ async function handleUserPosts(json, request, log) {
     const after = data.after;
 
     if (after && (endPage === null || currentPage < endPage)) {
-      const nextUrl = `${baseUrl}.json?after=${after}`;
+      const nextUrl = buildListingUrl(baseUrl, { after });
 
       await requestQueue.addRequest({
         url: nextUrl,
@@ -973,440 +1003,6 @@ async function handleUserPosts(json, request, log) {
           page: currentPage + 1,
           baseUrl: baseUrl,
           type: "user",
-        },
-      });
-    }
-  }
-}
-
-// Handle search posts
-async function handleSearchPosts(json, request, log) {
-  const currentPage = request.userData.page || 1;
-
-  // Check page range
-  if (currentPage < startPage) {
-    if (debugMode)
-      log.info(`Skipping page ${currentPage} (startPage=${startPage}), continuing to next page`);
-    
-    // Don't scrape, just paginate to reach startPage
-    const after = json?.data?.after;
-    if (after) {
-      let searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        request.userData.query
-      )}&type=link&sort=${sort}&after=${after}`;
-      if (sort === "top" && time !== "all") {
-        searchUrl += `&t=${time}`;
-      }
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: currentPage + 1,
-          type: "search_posts",
-          query: request.userData.query,
-        },
-      });
-    }
-    return;
-  }
-  if (endPage !== null && currentPage > endPage) {
-    log.info(`Reached endPage limit (${endPage}). Stopping pagination.`);
-    return;
-  }
-
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, stopping");
-    return;
-  }
-
-  if (totalPostsScraped >= maxPostCount) {
-    log.info("Max post count reached, skipping search results");
-    return;
-  }
-
-  const data = json?.data;
-
-  if (!data) {
-    log.warning("No data in search response");
-    return;
-  }
-
-  const children = data.children;
-
-  if (!children || !Array.isArray(children)) {
-    log.warning("No children found in search response");
-    return;
-  }
-
-  let postCount = 0;
-  for (const child of children) {
-    if (!canPushMoreItems()) break;
-    if (totalPostsScraped >= maxPostCount) break;
-
-    if (child.kind !== "t3") continue;
-
-    const post = child.data;
-
-    // Skip stickied posts
-    if (post.stickied) {
-      if (debugMode) log.info(`Skipping stickied post: ${post.title}`);
-      continue;
-    }
-
-    if (!includeNSFW && post.over_18) {
-      if (debugMode) log.info(`Skipping NSFW post: ${post.title}`);
-      continue;
-    }
-
-    // Check post date limit
-    if (!meetsDateLimit(post)) {
-      if (debugMode)
-        log.info(`Skipping post outside date limit: ${post.title}`);
-      continue;
-    }
-
-    // Check maxPostAgeDays
-    if (!meetsFilterPostDays(post)) {
-      if (debugMode)
-        log.info(`Skipping post outside maxPostAgeDays: ${post.title}`);
-      continue;
-    }
-
-    const postData = extractPostData(post);
-
-    // Store post in map
-    postsMap.set(post.id, postData);
-    postCount++;
-    totalPostsScraped++;
-
-    // Scrape comments only if maxComments > 0 and not skipping
-    if (!skipComments && maxComments > 0 && post.permalink) {
-      const commentsUrl = `https://www.reddit.com${post.permalink}.json`;
-      await requestQueue.addRequest({
-        url: commentsUrl,
-        userData: {
-          type: "comments",
-          postId: post.id,
-          postTitle: post.title,
-          communityName: post.subreddit_name_prefixed || null,
-        },
-      });
-    } else {
-      // If not scraping comments, push post immediately
-      if (canPushMoreItems()) {
-        await Actor.pushData(postData);
-        totalItemsPushed++;
-        postsMap.delete(post.id);
-      }
-    }
-  }
-
-  log.info(
-    `Extracted ${postCount} posts from search page ${currentPage} (Total: ${totalPostsScraped}/${maxPostCount})`
-  );
-
-  // Handle pagination for search
-  if (canPushMoreItems() && totalPostsScraped < maxPostCount) {
-    const after = data.after;
-
-    if (after && (endPage === null || currentPage < endPage)) {
-      let searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        request.userData.query
-      )}&type=link&sort=${sort}&after=${after}`;
-      if (sort === "top" && time !== "all") {
-        searchUrl += `&t=${time}`;
-      }
-
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: currentPage + 1,
-          type: "search_posts",
-          query: request.userData.query,
-        },
-      });
-    }
-  }
-}
-
-// Handle search communities
-async function handleSearchCommunities(json, request, log) {
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, stopping");
-    return;
-  }
-
-  if (totalCommunitiesScraped >= maxCommunitiesCount) {
-    log.info("Max communities count reached, skipping");
-    return;
-  }
-
-  const data = json?.data;
-
-  if (!data) {
-    log.warning("No data in communities search response");
-    return;
-  }
-
-  const children = data.children;
-
-  if (!children || !Array.isArray(children)) {
-    log.warning("No children found in communities search response");
-    return;
-  }
-
-  let communityCount = 0;
-  for (const child of children) {
-    if (!canPushMoreItems()) break;
-    if (totalCommunitiesScraped >= maxCommunitiesCount) break;
-
-    if (child.kind !== "t5") continue;
-
-    const community = child.data;
-
-    const communityData = {
-      dataType: "community",
-      id: community.name || null,
-      parsedId: community.id || null,
-      communityName: community.display_name_prefixed || null,
-      parsedCommunityName: community.display_name || null,
-      title: community.title || null,
-      url: community.url ? `https://www.reddit.com${community.url}` : null,
-      subscribers: community.subscribers || 0,
-      description: community.public_description || null,
-      createdAt: community.created_utc
-        ? new Date(community.created_utc * 1000).toISOString()
-        : null,
-      over18: community.over18 || false,
-      iconUrl: community.icon_img || null,
-      bannerUrl: community.banner_img || null,
-      activeUsers: community.accounts_active || 0,
-      scrapedAt: new Date().toISOString(),
-    };
-
-    await Actor.pushData(communityData);
-    totalItemsPushed++;
-    communityCount++;
-    totalCommunitiesScraped++;
-  }
-
-  log.info(
-    `Extracted ${communityCount} communities (Total: ${totalCommunitiesScraped}/${maxCommunitiesCount})`
-  );
-
-  // Handle pagination for communities
-  if (canPushMoreItems() && totalCommunitiesScraped < maxCommunitiesCount) {
-    const after = data.after;
-
-    if (after) {
-      const searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        request.userData.query
-      )}&type=sr&sort=${sort}&after=${after}`;
-
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: (request.userData.page || 1) + 1,
-          type: "search_communities",
-          query: request.userData.query,
-        },
-      });
-    }
-  }
-}
-
-// Handle search users
-async function handleSearchUsers(json, request, log) {
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, stopping");
-    return;
-  }
-
-  if (totalUsersScraped >= maxUserCount) {
-    log.info("Max users count reached, skipping");
-    return;
-  }
-
-  const data = json?.data;
-
-  if (!data) {
-    log.warning("No data in users search response");
-    return;
-  }
-
-  const children = data.children;
-
-  if (!children || !Array.isArray(children)) {
-    log.warning("No children found in users search response");
-    return;
-  }
-
-  let userCount = 0;
-  for (const child of children) {
-    if (!canPushMoreItems()) break;
-    if (totalUsersScraped >= maxUserCount) break;
-
-    if (child.kind !== "t2") continue;
-
-    const user = child.data;
-
-    const userData = {
-      dataType: "user",
-      userId: user.name || null,
-      parsedUserId: user.id || null,
-      username: user.name || null,
-      iconUrl: user.icon_img || null,
-      linkKarma: user.link_karma || 0,
-      commentKarma: user.comment_karma || 0,
-      createdAt: user.created_utc
-        ? new Date(user.created_utc * 1000).toISOString()
-        : null,
-      isGold: user.is_gold || false,
-      isMod: user.is_mod || false,
-      verified: user.verified || false,
-      scrapedAt: new Date().toISOString(),
-    };
-
-    await Actor.pushData(userData);
-    totalItemsPushed++;
-    userCount++;
-    totalUsersScraped++;
-  }
-
-  log.info(
-    `Extracted ${userCount} users (Total: ${totalUsersScraped}/${maxUserCount})`
-  );
-
-  // Handle pagination for users
-  if (canPushMoreItems() && totalUsersScraped < maxUserCount) {
-    const after = data.after;
-
-    if (after) {
-      const searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        request.userData.query
-      )}&type=user&after=${after}`;
-
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: (request.userData.page || 1) + 1,
-          type: "search_users",
-          query: request.userData.query,
-        },
-      });
-    }
-  }
-}
-
-// Handle search comments
-async function handleSearchComments(json, request, log) {
-  const currentPage = request.userData.page || 1;
-
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, stopping");
-    return;
-  }
-
-  // if (totalCommentsScraped >= maxItems) {
-  //   log.info("Max comments limit reached, skipping search results");
-  //   return;
-  // }
-
-  const data = json?.data;
-
-  if (!data) {
-    log.warning("No data in search comments response");
-    return;
-  }
-
-  const children = data.children;
-
-  if (!children || !Array.isArray(children)) {
-    log.warning("No children found in search comments response");
-    return;
-  }
-
-  let commentCount = 0;
-  for (const child of children) {
-    if (!canPushMoreCommentsItems(postInfo.id)) break;
-
-    if (child.kind !== "t1") continue;
-
-    const comment = child.data;
-
-    // Skip deleted or removed comments
-    if (
-      !comment ||
-      !comment.body ||
-      comment.body === "[deleted]" ||
-      comment.body === "[removed]"
-    ) {
-      continue;
-    }
-
-    // Extract post info if available
-    const postInfo = comment.link_title
-      ? { title: comment.link_title, id: comment.link_id?.replace("t3_", "") }
-      : null;
-    const communityName = comment.subreddit_name_prefixed || null;
-
-    const commentData = {
-      id: comment.name || null,
-      parsedId: comment.id || null,
-      url: comment.permalink
-        ? `https://www.reddit.com${comment.permalink}`
-        : null,
-      postId: postInfo?.id ? `t3_${postInfo.id}` : null,
-      parentId: comment.parent_id || null,
-      username: comment.author || null,
-      userId: comment.author_fullname || null,
-      category: communityName?.replace("r/", "") || null,
-      communityName: communityName || null,
-      body: comment.body || null,
-      createdAt: comment.created_utc
-        ? new Date(comment.created_utc * 1000).toISOString()
-        : null,
-      scrapedAt: new Date().toISOString(),
-      upVotes: comment.score || 0,
-      numberOfreplies: comment.num_replies || 0,
-      html: comment.body_html
-        ? comment.body_html
-            .replace(/&amp;/g, "&")
-            .replace(/&lt;/g, "<")
-            .replace(/&gt;/g, ">")
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-        : null,
-      dataType: "comment",
-    };
-
-    await Actor.pushData(commentData);
-    // totalItemsPushed++;
-    commentCount++;
-    incrementCommentCountLimit(postInfo.id);
-  }
-
-  log.info(
-    `Extracted ${commentCount} comments from search page ${currentPage} (Total: ${totalCommentsScraped})`
-  );
-
-  // Handle pagination for search comments
-  if (canPushMoreItems()) {
-    const after = data.after;
-
-    if (after) {
-      let searchUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
-        request.userData.query
-      )}&type=comment&sort=${sort}&after=${after}`;
-      if (sort === "top" && time !== "all") {
-        searchUrl += `&t=${time}`;
-      }
-
-      await requestQueue.addRequest({
-        url: searchUrl,
-        userData: {
-          page: currentPage + 1,
-          type: "search_comments",
-          query: request.userData.query,
         },
       });
     }
@@ -1481,7 +1077,7 @@ function extractPostData(post) {
   return {
     id: fullId,
     parsedId: postId,
-    url: permalink ? `https://www.reddit.com${permalink}` : null,
+    url: permalink ? `${OUTPUT_REDDIT_ORIGIN}${permalink}` : null,
     username: post.author || null,
     userId: post.author_fullname || null,
     title: post.title || null,
@@ -1533,7 +1129,6 @@ console.log("=====================================================\n");
 // console.log(`• Posts Scraped         : ${totalPostsScraped}`);
 // console.log(`• Comments Scraped      : ${totalCommentsScraped}`);
 // console.log(`• Communities Scraped   : ${totalCommunitiesScraped}`);
-// console.log(`• Users Scraped         : ${totalUsersScraped}\n`);
 
 console.log("⚙️ **Configuration Used**");
 console.log("---------------------------------------------");
@@ -1543,10 +1138,6 @@ console.log(`• Sort Mode             : ${sort}`);
 console.log(`• Time Range            : ${time}`);
 console.log(`• Include NSFW          : ${includeNSFW}`);
 console.log(`• max Post Age Days      : ${maxPostAgeDays}\n`);
-
-console.log("📄 **Pagination Details**");
-console.log("---------------------------------------------");
-console.log(`• Page Range            : ${startPage} → ${endPage || "∞ (unlimited)"}\n`);
 
 console.log("✅ Scraping Completed Successfully!");
 console.log("=====================================================\n");

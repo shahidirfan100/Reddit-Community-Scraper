@@ -1,235 +1,273 @@
 # Reddit Community Scraper
 
-Comprehensive Reddit scraper that extracts posts, comments, communities, and users from Reddit using the JSON API. Perfect for data analysis, research, and monitoring Reddit content.
+Extract comprehensive data from Reddit communities with ease. Collect posts, comments, and user information at scale for research, analysis, and monitoring. Perfect for market intelligence, content analysis, and social media insights.
 
 ## Features
 
-- 📝 **Post Scraping** - Extract posts from subreddits, user profiles, or specific posts
-- 💬 **Comment Scraping** - Collect comments from posts with configurable depth limits
-- 🔍 **Advanced Search** - Search for posts, communities, users, and comments
-- 🎯 **Flexible Filtering** - Filter by date, NSFW content, and custom time ranges
-- 📊 **Pagination Control** - Specify start/end pages for precise data collection
-- ⚡ **High Performance** - Concurrent scraping with proxy support
-- 🎨 **Rich Data Output** - Structured JSON with all relevant metadata
+- **Post Extraction** — Collect complete post data including titles, content, and metadata
+- **Comment Collection** — Gather threaded comments with configurable depth limits
+- **Advanced Search** — Find posts, communities, and users across Reddit
+- **Flexible Filtering** — Filter by date ranges, content type, and custom criteria
+- **Pagination Control** — Specify exact page ranges for precise data collection
+- **High Performance** — Concurrent scraping with built-in proxy support
+- **Rich Data Output** — Structured JSON with all relevant fields and timestamps
+
+## Use Cases
+
+### Social Media Research
+Analyze trending topics and community sentiment across Reddit. Understand what topics are gaining traction and how communities are responding to current events.
+
+### Market Intelligence
+Track product mentions, brand discussions, and consumer feedback. Identify emerging trends and customer pain points across different communities.
+
+### Content Analysis
+Build comprehensive datasets for sentiment analysis and topic modeling. Study how information spreads and evolves within online communities.
+
+### Competitive Monitoring
+Monitor competitor mentions and industry discussions. Stay informed about market changes and customer perceptions in real-time.
+
+### Academic Research
+Collect large-scale social data for sociological and psychological studies. Analyze community behavior patterns and information diffusion.
+
+---
 
 ## Input Parameters
 
-### Basic Configuration
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `startUrls` | Array | Yes | — | Reddit URLs to scrape (subreddits, posts, or user profiles) |
+| `maxPostCount` | Integer | No | `4` | Maximum number of posts to collect (0-10000) |
+| `maxCommentsPerPost` | Integer | No | `2` | Maximum comments per post (0-1000, 0 = no comments) |
+| `skipComments` | Boolean | No | `false` | Skip comment scraping entirely |
+| `startPage` | Integer | No | `1` | Starting page number |
+| `endPage` | Integer | No | `null` | Ending page number (null for unlimited) |
+| `searchQuery` | String | No | `""` | Search term for posts, communities, or users |
+| `searchPosts` | Boolean | No | `false` | Enable post search |
+| `searchCommunities` | Boolean | No | `false` | Enable community search |
+| `searchComments` | Boolean | No | `false` | Enable comment search |
+| `sort` | String | No | `"new"` | Sort order: hot, new, top, rising, relevance, best, comments |
+| `time` | String | No | `"all"` | Time filter: hour, day, week, month, year, all |
+| `maxPostAgeDays` | Integer | No | `null` | Only collect posts from last N days |
+| `includeNSFW` | Boolean | No | `false` | Include NSFW content |
+| `ignoreStartUrls` | Boolean | No | `false` | Ignore start URLs when using search |
+| `maxConcurrency` | Integer | No | `10` | Maximum concurrent requests |
+| `maxRequestRetries` | Integer | No | `3` | Retry limit for failed requests |
+| `debugMode` | Boolean | No | `false` | Enable detailed logging |
+| `proxyConfiguration` | Object | No | — | Proxy settings for scraping |
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `startUrls` | Array | `[{ "url": "https://www.reddit.com/r/GrowthHacking/" }]` | List of Reddit URLs to scrape (subreddits, posts, or user profiles) |
-| `maxPostCount` | Integer | `4` | Maximum number of posts to scrape (0-10000) |
-| `maxCommentsPerPost` | Integer | `2` | Maximum number of comments to scrape per post (0-1000, 0 = no comments) |
-| `skipComments` | Boolean | `false` | If true, skip scraping comments entirely |
+---
 
-### Pagination
+## Output Data
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `startPage` | Integer | `1` | Page number to start scraping from |
-| `endPage` | Integer | `null` | Page number to stop at (leave empty for unlimited) |
+Each item in the dataset contains:
 
-### Search & Filtering
+| Field | Type | Description |
+|-------|------|-------------|
+| `dataType` | String | Type of data: post, comment, or community |
+| `id` | String | Reddit's unique identifier |
+| `url` | String | Direct link to the content |
+| `username` | String | Author's username |
+| `title` | String | Post or community title |
+| `body` | String | Text content |
+| `communityName` | String | Subreddit name |
+| `numberOfComments` | Integer | Comment count |
+| `upVotes` | Integer | Upvote count |
+| `upVoteRatio` | Number | Upvote ratio (0-1) |
+| `createdAt` | String | Creation timestamp (ISO 8601) |
+| `scrapedAt` | String | Scraping timestamp (ISO 8601) |
+| `isVideo` | Boolean | Whether content is a video |
+| `over18` | Boolean | NSFW content flag |
+| `thumbnailUrl` | String | Thumbnail image URL |
+| `imageUrls` | Array | List of image URLs |
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `searchQuery` | String | `""` | Search term to find posts, communities, or users |
-| `searchPosts` | Boolean | `false` | Search for posts matching the query |
-| `searchCommunities` | Boolean | `false` | Search for communities (subreddits) matching the query |
-| `searchComments` | Boolean | `false` | Search for comments matching the query |
-| `sort` | String | `"new"` | Sort order: `hot`, `new`, `top`, `rising`, `relevance`, `best`, `comments` |
-| `time` | String | `"all"` | Time filter: `hour`, `day`, `week`, `month`, `year`, `all` |
-| `maxPostAgeDays` | Integer | `null` | Only scrape posts from the last N days |
-| `includeNSFW` | Boolean | `false` | Include NSFW (Not Safe For Work) posts |
-
-### Advanced Options
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `ignoreStartUrls` | Boolean | `false` | If true, startUrls will be ignored (useful when only using search) |
-| `maxConcurrency` | Integer | `10` | Maximum concurrent requests |
-| `maxRequestRetries` | Integer | `3` | Maximum number of retries for failed requests |
-| `scrollTimeout` | Integer | `400` | Timeout for scrolling in milliseconds |
-| `debugMode` | Boolean | `false` | Enable detailed logging for debugging |
-| `proxy` | Object | `{ "useApifyProxy": true }` | Proxy configuration for the scraper |
-
-## Output Format
-
-The scraper outputs structured JSON data with three types of items:
-
-### Post Data
-```json
-{
-  "dataType": "post",
-  "id": "t3_abc123",
-  "parsedId": "abc123",
-  "url": "https://www.reddit.com/r/...",
-  "username": "reddit_user",
-  "userId": "t2_xyz789",
-  "title": "Post Title",
-  "communityName": "r/subreddit",
-  "parsedCommunityName": "subreddit",
-  "body": "Post content...",
-  "html": "<div>Post HTML...</div>",
-  "link": "https://external-link.com",
-  "numberOfComments": 42,
-  "flair": "Discussion",
-  "upVotes": 1234,
-  "upVoteRatio": 0.95,
-  "isVideo": false,
-  "isAd": false,
-  "over18": false,
-  "thumbnailUrl": "https://...",
-  "imageUrls": ["https://..."],
-  "createdAt": "2025-01-15T10:30:00.000Z",
-  "scrapedAt": "2025-01-15T12:00:00.000Z"
-}
-```
-
-### Comment Data
-```json
-{
-  "dataType": "comment",
-  "id": "t1_def456",
-  "parsedId": "def456",
-  "url": "https://www.reddit.com/r/.../comments/...",
-  "postId": "t3_abc123",
-  "parentId": "t3_abc123",
-  "username": "commenter",
-  "userId": "t2_uvw321",
-  "category": "subreddit",
-  "communityName": "r/subreddit",
-  "body": "Comment text...",
-  "html": "<div>Comment HTML...</div>",
-  "createdAt": "2025-01-15T11:00:00.000Z",
-  "scrapedAt": "2025-01-15T12:00:00.000Z",
-  "upVotes": 56,
-  "numberOfreplies": 3
-}
-```
-
-### Community Data
-```json
-{
-  "dataType": "community",
-  "id": "t5_ghi789",
-  "parsedId": "ghi789",
-  "communityName": "r/subreddit",
-  "parsedCommunityName": "subreddit",
-  "title": "Subreddit Title",
-  "url": "https://www.reddit.com/r/subreddit/",
-  "subscribers": 150000,
-  "description": "Subreddit description...",
-  "createdAt": "2020-01-01T00:00:00.000Z",
-  "scrapedAt": "2025-01-15T12:00:00.000Z",
-  "over18": false,
-  "iconUrl": "https://...",
-  "bannerUrl": "https://...",
-  "activeUsers": 500
-}
-```
+---
 
 ## Usage Examples
 
-### Example 1: Scrape Recent Posts from a Subreddit
+### Basic Subreddit Scraping
+
+Extract recent posts from a subreddit:
+
 ```json
 {
-  "startUrls": [
-    { "url": "https://www.reddit.com/r/technology/" }
-  ],
-  "maxPostCount": 50,
-  "maxCommentsPerPost": 10,
-  "sort": "new",
-  "maxPostAgeDays": 7
+    "startUrls": [
+        { "url": "https://www.reddit.com/r/technology/" }
+    ],
+    "maxPostCount": 50,
+    "maxCommentsPerPost": 10
 }
 ```
 
-### Example 2: Search for Posts About a Topic
+### Advanced Search and Filtering
+
+Search for posts about artificial intelligence with time filters:
+
 ```json
 {
-  "searchQuery": "artificial intelligence",
-  "searchPosts": true,
-  "ignoreStartUrls": true,
-  "maxPostCount": 100,
-  "sort": "top",
-  "time": "week"
+    "searchQuery": "artificial intelligence",
+    "searchPosts": true,
+    "ignoreStartUrls": true,
+    "maxPostCount": 100,
+    "sort": "top",
+    "time": "week",
+    "maxPostAgeDays": 7
 }
 ```
 
-### Example 3: Scrape User's Posts
+### User Profile Analysis
+
+Collect posts from a specific user:
+
 ```json
 {
-  "startUrls": [
-    { "url": "https://www.reddit.com/user/username/" }
-  ],
-  "maxPostCount": 25,
-  "skipComments": true,
-  "sort": "new"
+    "startUrls": [
+        { "url": "https://www.reddit.com/user/username/" }
+    ],
+    "maxPostCount": 25,
+    "skipComments": true,
+    "sort": "new"
 }
 ```
 
-### Example 4: Deep Dive into Specific Post
+### Deep Comment Thread Extraction
+
+Extract all comments from a specific post:
+
 ```json
 {
-  "startUrls": [
-    { "url": "https://www.reddit.com/r/AskReddit/comments/abc123/" }
-  ],
-  "maxPostCount": 1,
-  "maxCommentsPerPost": 500
+    "startUrls": [
+        { "url": "https://www.reddit.com/r/AskReddit/comments/abc123/" }
+    ],
+    "maxPostCount": 1,
+    "maxCommentsPerPost": 500
 }
 ```
 
-### Example 5: Search Communities and Users
+### Community Discovery
+
+Find and analyze communities related to a topic:
+
 ```json
 {
-  "searchQuery": "machine learning",
-  "searchCommunities": true,
-  "ignoreStartUrls": true,
-  "maxPostCount": 20
+    "searchQuery": "machine learning",
+    "searchCommunities": true,
+    "ignoreStartUrls": true,
+    "maxPostCount": 20
 }
 ```
 
-## Tips & Best Practices
+---
 
-1. **Rate Limiting**: Use proxies (enabled by default) to avoid rate limiting when scraping large amounts of data
-2. **Pagination**: Use `startPage` and `endPage` to scrape specific sections of subreddits
-3. **Date Filtering**: Combine `maxPostAgeDays` with `sort: "new"` for recent content
-4. **Comment Depth**: Set `maxCommentsPerPost: 0` if you only need post data without comments
-5. **Debug Mode**: Enable `debugMode: true` to troubleshoot issues and see detailed logs
-6. **Search Efficiency**: Use `ignoreStartUrls: true` when you only want search results
-7. **NSFW Content**: Set `includeNSFW: true` only if your use case requires it
+## Sample Output
 
-## Limitations
+```json
+{
+    "dataType": "post",
+    "id": "t3_abc123",
+    "url": "https://www.reddit.com/r/technology/comments/abc123/example-post/",
+    "username": "tech_enthusiast",
+    "title": "New breakthrough in quantum computing",
+    "communityName": "r/technology",
+    "body": "Researchers have achieved a major milestone in quantum computing technology...",
+    "numberOfComments": 42,
+    "upVotes": 1234,
+    "upVoteRatio": 0.95,
+    "isVideo": false,
+    "over18": false,
+    "createdAt": "2025-01-15T10:30:00.000Z",
+    "scrapedAt": "2025-01-15T12:00:00.000Z",
+    "imageUrls": ["https://i.redd.it/example.jpg"]
+}
+```
 
-- Maximum 10,000 posts per run
-- Maximum 1,000 comments per post
-- Stickied posts are automatically skipped
-- Deleted and removed comments are filtered out
-- Reddit's JSON API has inherent rate limits
+---
 
-## Error Handling
+## Tips for Best Results
 
-The scraper includes robust error handling:
-- Automatic retries for failed requests (configurable)
-- Graceful handling of deleted content
-- Validation of input parameters
-- Detailed error logging in debug mode
+### Optimize Search Queries
+- Use specific keywords for better results
+- Combine multiple terms for precise targeting
+- Test queries on Reddit first to verify results
 
-## Performance
+### Manage Data Volume
+- Start with smaller limits for testing (20-50 posts)
+- Increase gradually for production runs
+- Use date filters to focus on recent content
 
-- **Concurrency**: Adjust `maxConcurrency` based on your needs (default: 10)
-- **Proxy Support**: Built-in Apify proxy support for high-volume scraping
-- **Memory Efficient**: Streams data to output as it's scraped
+### Handle Rate Limits
+- Enable proxy support for large-scale scraping
+- Adjust concurrency based on your needs
+- Use retry settings for reliable data collection
 
-## Privacy & Ethics
+### Quality Filtering
+- Exclude NSFW content unless specifically needed
+- Filter by engagement metrics (upvotes, comments)
+- Use time ranges to focus on current discussions
 
-This scraper accesses only publicly available data through Reddit's JSON API. Please:
-- Respect Reddit's Terms of Service
-- Don't overwhelm Reddit's servers with excessive requests
-- Use the data responsibly and ethically
-- Consider user privacy when handling scraped data
+---
+
+## Integrations
+
+Connect your Reddit data with:
+
+- **Google Sheets** — Export for collaborative analysis
+- **Airtable** — Build searchable community databases
+- **Slack** — Get notifications on trending topics
+- **Webhooks** — Send data to custom endpoints
+- **Make** — Create automated social monitoring workflows
+- **Zapier** — Trigger actions based on Reddit activity
+
+### Export Formats
+
+Download data in multiple formats:
+
+- **JSON** — For developers and API integrations
+- **CSV** — For spreadsheet analysis and reporting
+- **Excel** — For business intelligence dashboards
+- **XML** — For system integrations and feeds
+
+---
+
+## Frequently Asked Questions
+
+### How many posts can I collect?
+You can collect up to 10,000 posts per run. The practical limit depends on the subreddit size and your filtering criteria.
+
+### Can I scrape comments without posts?
+Yes, set `maxPostCount` to 1 and `maxCommentsPerPost` to your desired comment limit when scraping specific posts.
+
+### What if I get rate limited?
+The scraper includes built-in proxy support. Enable residential proxies in the proxy configuration for best results with large-scale scraping.
+
+### How do I search across multiple subreddits?
+Use the search functionality with `ignoreStartUrls: true` to search across all of Reddit, or provide multiple start URLs for specific communities.
+
+### Can I filter by post score or engagement?
+Use the `sort` parameter to order by hot, top, or controversial posts, and filter by date ranges using `maxPostAgeDays`.
+
+### What data is included in the output?
+The scraper extracts all publicly available data including text content, metadata, timestamps, and media URLs. Some fields may be empty if not provided by Reddit.
+
+### How do I handle NSFW content?
+Set `includeNSFW: true` to include adult content, or leave as `false` to filter it out. Always respect community guidelines and local laws.
+
+### Can I run this continuously?
+Use Apify's scheduling features to run the scraper at regular intervals for ongoing monitoring and data collection.
+
+---
 
 ## Support
 
-For issues, questions, or feature requests, please refer to the actor's support channels on the Apify platform.
+For issues or feature requests, contact support through the Apify Console.
+
+### Resources
+
+- [Apify Documentation](https://docs.apify.com/)
+- [API Reference](https://docs.apify.com/api/v2)
+- [Scheduling Runs](https://docs.apify.com/schedules)
+
+---
+
+## Legal Notice
+
+This actor is designed for legitimate data collection purposes. Users are responsible for ensuring compliance with Reddit's terms of service and applicable laws. Use data responsibly and respect rate limits.

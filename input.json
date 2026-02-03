@@ -1,0 +1,21 @@
+{
+  "startUrls": [
+    {
+      "url": "https://www.reddit.com/r/GrowthHacking/"
+    }
+  ],
+  "maxPostCount": 4,
+  "maxCommentsPerPost": 2,
+  "skipComments": false,
+  "searchQuery": "",
+  "searchPosts": false,
+  "searchCommunities": false,
+  "searchComments": false,
+  "ignoreStartUrls": false,
+  "sort": "new",
+  "time": "all",
+  "includeNSFW": false,
+  "proxy": {
+    "useApifyProxy": true
+  }
+}
