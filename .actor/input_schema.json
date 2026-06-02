@@ -13,6 +13,9 @@
         { "url": "https://www.reddit.com/r/funny/" },
         { "url": "https://www.reddit.com/u/someuser/" }
       ],
+      "prefill": [
+        { "url": "https://www.reddit.com/r/GrowthHacking/" }
+      ],
       "default": [
         { "url": "https://www.reddit.com/r/GrowthHacking/" }
       ]
@@ -23,6 +26,7 @@
       "description": "Maximum number of posts to scrape across all sources (0-10000).",
       "minimum": 0,
       "maximum": 10000,
+      "prefill": 4,
       "default": 4
     },
     "maxCommentsPerPost": {
@@ -31,12 +35,14 @@
       "description": "Maximum number of comments to scrape per post (0-1000). Set to 0 to skip comments entirely.",
       "minimum": 0,
       "maximum": 1000,
+      "prefill": 2,
       "default": 2
     },
     "skipComments": {
       "title": "🚫 Skip Comments",
       "type": "boolean",
       "description": "Skip scraping comments from posts to speed up the process.",
+      "prefill": false,
       "default": false
     },
     "sort": {
@@ -46,6 +52,7 @@
       "editor": "select",
       "enum": ["hot", "new", "top", "rising", "relevance", "best", "comments"],
       "enumTitles": ["Hot", "New", "Top", "Rising", "Relevance", "Best", "Comments"],
+      "prefill": "new",
       "default": "new"
     },
     "time": {
@@ -55,12 +62,14 @@
       "editor": "select",
       "enum": ["hour", "day", "week", "month", "year", "all"],
       "enumTitles": ["Past Hour", "Past Day", "Past Week", "Past Month", "Past Year", "All Time"],
+      "prefill": "all",
       "default": "all"
     },
     "includeNSFW": {
       "title": "🔞 Include NSFW Content",
       "type": "boolean",
       "description": "Include NSFW (Not Safe For Work) posts in results.",
+      "prefill": false,
       "default": false
     },
     "maxPostAgeDays": {
@@ -74,8 +83,11 @@
       "type": "object",
       "description": "Proxy settings for the scraper. Recommended for high-volume scraping to avoid rate limits.",
       "editor": "proxy",
-      "prefill": { "useApifyProxy": true }
+      "prefill": { 
+      "useApifyProxy": true,
+      "apifyProxyGroups": ["RESIDENTIAL"]
+    }
     }
   },
-  "required": []
+  "required": ["startUrls"]
 }

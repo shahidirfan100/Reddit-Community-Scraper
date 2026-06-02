@@ -1,1146 +1,864 @@
-import { Actor } from "apify";
-import { HttpCrawler } from "crawlee";
+import { readFile } from 'node:fs/promises';
 
-await Actor.init();
-console.log("Current run ID:", Actor.getEnv().actorRunId);
+import { Actor, log } from 'apify';
+import { gotScraping } from 'got-scraping';
+import { firefox } from 'playwright';
 
-// Get input
-const input = await Actor.getInput();
-const startUrls = input?.startUrls?.length
-  ? input.startUrls
-  : [{ url: "https://www.reddit.com/r/all/" }];
-const skipUserPosts = false; //input?.skipUserPosts === true;
-// const skipCommunity = input?.skipCommunity === true;
-const sort = input?.sort || "new";
-const time = input?.time || "all";
-const includeNSFW = input?.includeNSFW === true;
-const maxItems = null;
-const maxPostCount = Number.isFinite(input?.maxPostCount)
-  ? input.maxPostCount
-  : 10;
-const maxComments = Number.isFinite(input?.maxCommentsPerPost)
-  ? input.maxCommentsPerPost
-  : 10;
-const maxCommunitiesCount = maxPostCount;
-const postDateLimit = null;
-const maxPostAgeDays = Number.isFinite(input?.maxPostAgeDays)
-  ? input.maxPostAgeDays
-  : null;
-const debugMode = false;
-const startPage = 1;
-const endPage = null;
-const skipComments = input?.skipComments === true;
-const maxRequestRetries = 3;
-const maxConcurrency = 10;
-const proxyInput = input?.proxy || {
-  useApifyProxy: true,
-  apifyProxyGroups: ["RESIDENTIAL"],
-};
-const useOldReddit = true;
-
-// Validate input
-if (!startUrls?.length || !Array.isArray(startUrls)) {
-  throw new Error("Invalid or missing startUrls in input");
-}
-
-if (startPage < 1) {
-  throw new Error("startPage must be at least 1");
-}
-
-if (endPage !== null && endPage < startPage) {
-  throw new Error("endPage must be greater than or equal to startPage");
-}
-
-if (debugMode) {
-  console.log("=== DEBUG MODE ENABLED ===");
-  console.log(
-    "Configuration:",
-    JSON.stringify(
-      {
-        startUrls: startUrls.length,
-        // skipUserPosts,
-        // skipCommunity,
-        sort,
-        time,
-        includeNSFW,
-        maxPostCount,
-        maxCommentsPerPost:maxComments,
-        // maxCommunitiesCount,
-        postDateLimit,
-        maxPostAgeDays,
-        skipComments,
-        useOldReddit,
-        proxyInput,
-      },
-      null,
-      2
-    )
-  );
-}
-
-const REDDIT_ORIGIN = useOldReddit
-  ? "https://old.reddit.com"
-  : "https://www.reddit.com";
-const OUTPUT_REDDIT_ORIGIN = "https://www.reddit.com";
-
+const REDDIT_ORIGIN = 'https://www.reddit.com';
+const JSON_ACCEPT_HEADER = 'application/json, text/plain, */*';
 const USER_AGENTS = [
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.5; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
 ];
 
-function getSessionUserAgent(session) {
-  if (!session) {
-    return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-  }
-  if (!session.userData.userAgent) {
-    session.userData.userAgent =
-      USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-  }
-  return session.userData.userAgent;
+await Actor.init();
+
+const actorInput = await Actor.getInput();
+const input = actorInput ?? await readLocalInput();
+const {
+    startUrls = [],
+    sort = 'new',
+    time = 'all',
+    includeNSFW = false,
+    maxPostCount = 10,
+    maxCommentsPerPost = 10,
+    maxPostAgeDays = null,
+    skipComments = false,
+    proxy: proxyInput,
+} = input;
+
+if (!Array.isArray(startUrls) || startUrls.length === 0) {
+    throw new Error('Missing required input: startUrls must contain at least one Reddit URL.');
 }
 
-function toAbsoluteRedditUrl(rawUrl) {
-  if (!rawUrl) return null;
-  const trimmed = String(rawUrl).trim();
-  if (!trimmed) return null;
+const hasApifyProxyCredentials = Boolean(
+    proxyInput?.password
+    || process.env.APIFY_TOKEN
+    || process.env.APIFY_PROXY_PASSWORD,
+);
+const effectiveProxyInput = proxyInput && (!proxyInput.useApifyProxy || hasApifyProxyCredentials)
+    ? proxyInput
+    : undefined;
 
-  if (trimmed.startsWith("/")) {
-    return `https://www.reddit.com${trimmed}`;
-  }
+if (proxyInput?.useApifyProxy && !effectiveProxyInput) {
+    log.info('Apify proxy credentials not detected locally, continuing without proxy.');
+}
 
-  if (!/^https?:\/\//i.test(trimmed)) {
-    if (/^(r|u|user)\//i.test(trimmed)) {
-      return `https://www.reddit.com/${trimmed}`;
+const proxyConfiguration = effectiveProxyInput
+    ? await Actor.createProxyConfiguration(effectiveProxyInput)
+    : undefined;
+const sharedProxyUrl = proxyConfiguration
+    ? await proxyConfiguration.newUrl()
+    : undefined;
+
+const normalizedTargets = startUrls
+    .map((item) => {
+        const rawUrl = typeof item === 'string' ? item : item?.url;
+        const normalizedUrl = normalizeRedditUrl(rawUrl);
+
+        if (!normalizedUrl) {
+            return null;
+        }
+
+        return {
+            inputUrl: rawUrl,
+            normalizedUrl,
+            type: detectTargetType(normalizedUrl),
+        };
+    })
+    .filter(Boolean);
+
+if (normalizedTargets.length === 0) {
+    throw new Error('No valid Reddit URLs were found in startUrls.');
+}
+
+const postsPerTarget = Math.max(1, Math.ceil(maxPostCount / normalizedTargets.length));
+const state = {
+    postsSaved: 0,
+    commentsSaved: 0,
+    seenPosts: new Set(),
+    seenComments: new Set(),
+    commentsSavedByPost: new Map(),
+    session: null,
+};
+state.commentsSavedForPost = (postId) => state.commentsSavedByPost.get(postId) ?? 0;
+
+try {
+    state.session = await createVerifiedSession({
+        proxyUrl: sharedProxyUrl,
+        seedUrl: normalizedTargets[0].normalizedUrl,
+    });
+
+    for (const target of normalizedTargets) {
+        if (state.postsSaved >= maxPostCount) {
+            break;
+        }
+
+        if (target.type === 'community' || target.type === 'user') {
+            await processListingTarget({
+                target,
+                postsLimit: postsPerTarget,
+                state,
+            });
+            continue;
+        }
+
+        await processPostTarget({ target, state });
     }
-  }
 
-  return trimmed;
+    log.info('Extraction complete.', {
+        postsSaved: state.postsSaved,
+        commentsSaved: state.commentsSaved,
+        targetsProcessed: normalizedTargets.length,
+    });
+} finally {
+    if (state.session) {
+        await closeSession(state.session);
+    }
+    await Actor.exit();
 }
 
-function normalizeRedditBaseUrl(rawUrl) {
-  const absolute = toAbsoluteRedditUrl(rawUrl);
-  if (!absolute) return null;
+async function processListingTarget({ target, postsLimit, state: runState }) {
+    let after = null;
+    let postsForTarget = 0;
 
-  try {
-    const url = new URL(absolute);
-    if (!/reddit\.com$/i.test(url.hostname)) return null;
+    while (postsForTarget < postsLimit && runState.postsSaved < maxPostCount) {
+        const listingUrl = buildListingUrl(target.normalizedUrl, { sort, time, after });
+        const payload = await fetchJsonWithSession({
+            state: runState,
+            url: listingUrl,
+            referer: target.normalizedUrl,
+            seedUrl: target.normalizedUrl,
+        });
 
-    if (useOldReddit) {
-      url.hostname = "old.reddit.com";
-    } else if (url.hostname === "old.reddit.com") {
-      url.hostname = "www.reddit.com";
+        const children = payload?.data?.children;
+        if (!Array.isArray(children) || children.length === 0) {
+            log.info('No listing children returned, stopping pagination.', { url: listingUrl });
+            break;
+        }
+
+        for (const child of children) {
+            if (postsForTarget >= postsLimit || runState.postsSaved >= maxPostCount) {
+                break;
+            }
+
+            if (child?.kind !== 't3' || !child.data) {
+                continue;
+            }
+
+            const post = child.data;
+            if (!shouldIncludePost(post)) {
+                continue;
+            }
+
+            const saved = await savePostRecord({
+                post,
+                sourceUrl: target.normalizedUrl,
+                retrievalSource: 'subreddit_listing',
+                state: runState,
+            });
+
+            if (!saved) {
+                continue;
+            }
+
+            postsForTarget += 1;
+
+            if (!skipComments && maxCommentsPerPost > 0) {
+                await collectCommentsForPost({
+                    post,
+                    state: runState,
+                    sourceUrl: target.normalizedUrl,
+                });
+            }
+        }
+
+        after = payload?.data?.after;
+        if (!after) {
+            break;
+        }
+    }
+}
+
+async function processPostTarget({ target, state: runState }) {
+    const postUrl = buildPostJsonUrl(target.normalizedUrl);
+    const payload = await fetchJsonWithSession({
+        state: runState,
+        url: postUrl,
+        referer: target.normalizedUrl,
+        seedUrl: target.normalizedUrl,
+    });
+
+    const post = payload?.[0]?.data?.children?.[0]?.data;
+    if (!post) {
+        log.warning('No post payload returned for target.', { url: postUrl });
+        return;
     }
 
-    url.search = "";
-    url.hash = "";
-
-    if (url.pathname.endsWith(".json")) {
-      url.pathname = url.pathname.replace(/\.json$/i, "");
+    if (!shouldIncludePost(post)) {
+        return;
     }
 
-    url.pathname = url.pathname.replace(/\/$/, "");
-    return url.toString();
-  } catch {
-    return absolute;
-  }
-}
+    const saved = await savePostRecord({
+        post,
+        sourceUrl: target.normalizedUrl,
+        retrievalSource: 'post_thread',
+        state: runState,
+    });
 
-function buildJsonUrl(rawUrl, extraParams = {}) {
-  const absolute = toAbsoluteRedditUrl(rawUrl);
-  if (!absolute) return null;
-
-  try {
-    const url = new URL(absolute);
-    if (useOldReddit) {
-      url.hostname = "old.reddit.com";
-    } else if (url.hostname === "old.reddit.com") {
-      url.hostname = "www.reddit.com";
+    if (!saved || skipComments || maxCommentsPerPost <= 0) {
+        return;
     }
 
-    if (!url.pathname.endsWith(".json")) {
-      url.pathname = url.pathname.replace(/\/$/, "") + ".json";
+    await collectCommentsForPost({
+        post,
+        state: runState,
+        sourceUrl: target.normalizedUrl,
+        initialPayload: payload,
+    });
+}
+
+async function savePostRecord({
+    post,
+    sourceUrl,
+    retrievalSource,
+    state: runState,
+}) {
+    const recordId = post.name || post.id;
+    if (!recordId || runState.seenPosts.has(recordId) || runState.postsSaved >= maxPostCount) {
+        return false;
     }
 
-    url.searchParams.set("raw_json", "1");
-    for (const [key, value] of Object.entries(extraParams)) {
-      if (value !== undefined && value !== null && value !== "") {
-        url.searchParams.set(key, String(value));
-      }
-    }
+    const record = compactRecord({
+        dataType: 'post',
+        id: post.name || null,
+        parsedId: post.id || null,
+        url: absoluteRedditUrl(post.permalink),
+        permalink: post.permalink || null,
+        title: post.title || null,
+        body: nonEmptyString(post.selftext),
+        html: decodeHtml(post.selftext_html),
+        username: post.author || null,
+        userId: post.author_fullname || null,
+        communityName: post.subreddit_name_prefixed || null,
+        parsedCommunityName: post.subreddit || null,
+        subredditId: post.subreddit_id || null,
+        flair: post.link_flair_text || null,
+        domain: post.domain || null,
+        link: extractExternalLink(post.url),
+        thumbnailUrl: normalizePreviewUrl(post.thumbnail),
+        imageUrls: collectImageUrls(post),
+        mediaType: inferMediaType(post),
+        numberOfComments: post.num_comments ?? 0,
+        upVotes: post.score ?? 0,
+        upVoteRatio: post.upvote_ratio ?? 0,
+        ups: post.ups ?? 0,
+        downs: post.downs ?? 0,
+        totalAwardsReceived: post.total_awards_received ?? 0,
+        gilded: post.gilded ?? 0,
+        isVideo: Boolean(post.is_video),
+        isAd: Boolean(post.promoted),
+        isSelf: Boolean(post.is_self),
+        isPinned: Boolean(post.pinned),
+        isStickied: Boolean(post.stickied),
+        isLocked: Boolean(post.locked),
+        isSpoiler: Boolean(post.spoiler),
+        isArchived: Boolean(post.archived),
+        over18: Boolean(post.over_18),
+        authorIsBlocked: Boolean(post.author_is_blocked),
+        authorPremium: Boolean(post.author_premium),
+        distinguished: post.distinguished || null,
+        discussionType: post.discussion_type || null,
+        category: post.category || null,
+        removedByCategory: post.removed_by_category || null,
+        createdAt: toIsoString(post.created_utc),
+        editedAt: toEditedIsoString(post.edited),
+        scrapedAt: new Date().toISOString(),
+        sourceUrl,
+        retrievalSource,
+    });
 
-    return url.toString();
-  } catch {
-    return absolute;
-  }
-}
+    await Actor.pushData(record);
+    const currentState = runState;
+    currentState.seenPosts.add(recordId);
+    currentState.postsSaved += 1;
 
-function buildListingUrl(baseUrl, { sort: sortParam, time: timeParam, after } = {}) {
-  const url = buildJsonUrl(baseUrl);
-  if (!url) return null;
-
-  const parsed = new URL(url);
-  if (sortParam) parsed.searchParams.set("sort", sortParam);
-  if (sortParam === "top" && timeParam && timeParam !== "all") {
-    parsed.searchParams.set("t", timeParam);
-  }
-  if (after) parsed.searchParams.set("after", after);
-
-  return parsed.toString();
-}
-
-// Initialize request queue
-const requestQueue = await Actor.openRequestQueue();
-let totalPostsScraped = 0;
-let totalCommentsScraped = 0;
-let totalItemsPushed = 0;
-
-const effectiveStartUrls = startUrls.filter(urlObj => {
-  let url = typeof urlObj === "string" ? urlObj : urlObj.url;
-  if (!url?.includes("reddit.com")) return false;
-  
-  const isUser = url.includes("/user/") || url.includes("/u/");
-  const isCommunity = url.includes("/r/") && !url.includes("/comments/");
-  
-  if (isUser && skipUserPosts) return false;
-  // if (isCommunity && skipCommunity) return false;
-  
-  return true;
-});
-
-const totalValidUrls = effectiveStartUrls.length || 1;
-const postsPerUrl = Math.ceil(maxPostCount / totalValidUrls);
-const urlPostCounts = new Map(); // Track posts scraped per URL
-const commentCountMap = new Map();
-
-// Store posts temporarily to add comments later
-const postsMap = new Map();
-
-// Helper function to check if we can push more items
-function canPushMoreItems() {
-  if (maxItems === null) return true;
-  return totalItemsPushed < maxItems;
-}
-function canPushMoreCommentsItems(postId) {
-  return (commentCountMap.get(postId) ?? 0) < maxComments;
-}
-function incrementCommentCountLimit(postId) {
-  let currentCommentCount = (commentCountMap.get(postId) ?? 0);
-  commentCountMap.set(postId, currentCommentCount + 1);
-}
-// Helper function to check if URL can scrape more posts
-function canUrlScrapeMorePosts(baseUrl) {
-  if (!baseUrl) return totalPostsScraped < maxPostCount;
-  const currentCount = urlPostCounts.get(baseUrl) || 0;
-  return currentCount < postsPerUrl && totalPostsScraped < maxPostCount;
-}
-
-function incrementUrlPostCount(baseUrl) {
-  if (!baseUrl) return;
-  const currentCount = urlPostCounts.get(baseUrl) || 0;
-  urlPostCounts.set(baseUrl, currentCount + 1);
-}
-
-// Helper function to check if post meets date limit
-function meetsDateLimit(post) {
-  if (!postDateLimit) return true;
-
-  const postDate = post.created_utc ? new Date(post.created_utc * 1000) : null;
-  if (!postDate) return true;
-
-  const limitDate = new Date(postDateLimit);
-  return postDate >= limitDate;
-}
-
-function debugPostTimestamps(post, title) {
-  console.log(`\n🔍 TIMESTAMP DEBUG for: "${title}"`);
-  console.log('Available timestamp fields:');
-  
-  const timestampFields = ['created_utc', 'created', 'retrieved_utc', 'retrieved_on'];
-  
-  timestampFields.forEach(field => {
-    if (post[field]) {
-      const asSeconds = new Date(post[field] * 1000);
-      const asMilliseconds = new Date(post[field]);
-      
-      console.log(`\n${field}: ${post[field]}`);
-      console.log(`  As seconds: ${asSeconds}`);
-      console.log(`  As milliseconds: ${asMilliseconds}`);
-      console.log(`  Field type: ${post[field] > 10000000000 ? 'MILLISECONDS?' : 'SECONDS?'}`);
-    }
-  });
-  
-  // Also check if there are any other numeric fields that might be timestamps
-  Object.keys(post).forEach(key => {
-    if (typeof post[key] === 'number' && post[key] > 1000000000 && !timestampFields.includes(key)) {
-      console.log(`\n⚠️  Potential timestamp field "${key}": ${post[key]}`);
-      console.log(`  As seconds: ${new Date(post[key] * 1000)}`);
-      console.log(`  As milliseconds: ${new Date(post[key])}`);
-    }
-  });
-}
-
-// Helper function to check if post meets maxPostAgeDays
-function meetsFilterPostDays(post) {
-  if (maxPostAgeDays === null || maxPostAgeDays === undefined) return true;
-
-  // Debug first
-  if (debugMode && post.title) {
-    debugPostTimestamps(post, post.title);
-  }
-
-  let postDate;
-  
-  // Try different timestamp fields in priority order
-  if (post.created_utc) {
-    postDate = new Date(post.created_utc * 1000); // Always treat as seconds first
-  } else if (post.created) {
-    postDate = new Date(post.created * 1000); // Always treat as seconds first
-  } else {
-    if (debugMode) console.log('   No timestamp found, including post');
-    return true; // No date info, include the post
-  }
-
-  if (!postDate || isNaN(postDate.getTime())) {
-    if (debugMode) console.log('   Invalid date, including post');
     return true;
-  }
-
-  const now = new Date();
-  const daysDifference = Math.floor((now - postDate) / (1000 * 60 * 60 * 24));
-  const meetsCriteria = daysDifference <= maxPostAgeDays;
-
-  if (debugMode) {
-    console.log(`📅 Date Check - Post: "${post.title?.substring(0, 50)}..."`);
-    console.log(`   Post Date: ${postDate}`);
-    console.log(`   Now: ${now}`);
-    console.log(`   Days Difference: ${daysDifference}`);
-    console.log(`   Filter Days: ${maxPostAgeDays}`);
-    console.log(`   Meets Criteria: ${meetsCriteria}`);
-    
-    if (daysDifference < 0) {
-      console.log(`   ⚠️  POST IS FROM THE FUTURE!`);
-    }
-  }
-
-  return meetsCriteria;
 }
 
-// Handle start URLs
-for (const urlObj of startUrls) {
-  const rawUrl = typeof urlObj === "string" ? urlObj : urlObj.url;
-  const absoluteUrl = toAbsoluteRedditUrl(rawUrl);
-  if (!absoluteUrl || !absoluteUrl.includes("reddit.com")) continue;
+async function collectCommentsForPost({
+    post,
+    state: runState,
+    sourceUrl,
+    initialPayload,
+}) {
+    const threadPayload = initialPayload ?? await fetchJsonWithSession({
+        state: runState,
+        url: buildPostJsonUrl(absoluteRedditUrl(post.permalink)),
+        referer: absoluteRedditUrl(post.permalink),
+        seedUrl: absoluteRedditUrl(post.permalink),
+    });
 
-  // Detect URL type
-  const isPost = absoluteUrl.includes("/comments/");
-  const isUser = absoluteUrl.includes("/user/") || absoluteUrl.includes("/u/");
-  const isCommunity = absoluteUrl.includes("/r/") && !isPost;
+    const children = threadPayload?.[1]?.data?.children;
+    if (!Array.isArray(children) || children.length === 0) {
+        log.info('No comments found for post.', { postId: post.id, title: post.title });
+        return;
+    }
 
-  if (isUser && skipUserPosts) {
-    console.log(`Skipping user URL: ${absoluteUrl}`);
-    continue;
-  }
+    const queue = [];
+    await processCommentChildren({
+        children,
+        post,
+        queue,
+        runState,
+        sourceUrl,
+    });
 
-  // if (isCommunity && skipCommunity) {
-  //   console.log(`Skipping community URL: ${absoluteUrl}`);
-  //   continue;
-  // }
+    while (queue.length > 0 && runState.commentsSavedForPost(post.id) < maxCommentsPerPost) {
+        const batch = queue.shift();
+        if (!batch || batch.length === 0) {
+            continue;
+        }
 
-  const baseUrl = normalizeRedditBaseUrl(absoluteUrl);
-  if (!baseUrl) continue;
+        const payload = await fetchJsonWithSession({
+            state: runState,
+            url: buildMoreChildrenUrl(post.name, batch),
+            referer: absoluteRedditUrl(post.permalink),
+            seedUrl: absoluteRedditUrl(post.permalink),
+        });
 
-  let requestUrl = buildJsonUrl(baseUrl);
-  if (isCommunity) {
-    requestUrl = buildListingUrl(baseUrl, { sort, time });
-  }
+        const things = payload?.json?.data?.things;
+        if (!Array.isArray(things) || things.length === 0) {
+            continue;
+        }
 
-  await requestQueue.addRequest({
-    url: requestUrl,
-    userData: {
-      page: startPage,
-      baseUrl,
-      isPost,
-      isUser,
-      isCommunity,
-      type: isUser ? "user" : isPost ? "post" : "community",
-    },
-  });
+        const moreChildren = things.map((item) => ({
+            kind: item.kind,
+            data: item.data,
+        }));
 
-  if (debugMode) {
-    console.log(
-      `Added URL: ${requestUrl} (Type: ${
-        isUser ? "user" : isPost ? "post" : "community"
-      })`
+        await processCommentChildren({
+            children: moreChildren,
+            post,
+            queue,
+            runState,
+            sourceUrl,
+        });
+    }
+}
+
+async function processCommentChildren({
+    children,
+    post,
+    queue,
+    runState,
+    sourceUrl,
+}) {
+    for (const child of children) {
+        if (runState.commentsSavedForPost(post.id) >= maxCommentsPerPost) {
+            return;
+        }
+
+        if (child?.kind === 't1' && child.data) {
+            const saved = await saveCommentRecord({
+                comment: child.data,
+                post,
+                sourceUrl,
+                runState,
+            });
+
+            if (!saved) {
+                continue;
+            }
+
+            const replies = child.data.replies?.data?.children;
+            if (Array.isArray(replies) && replies.length > 0) {
+                await processCommentChildren({
+                    children: replies,
+                    post,
+                    queue,
+                    runState,
+                    sourceUrl,
+                });
+            }
+            continue;
+        }
+
+        if (child?.kind === 'more') {
+            const ids = child.data?.children?.filter(Boolean) || [];
+            if (ids.length > 0) {
+                queue.push(...chunk(ids, 20));
+            }
+        }
+    }
+}
+
+async function saveCommentRecord({
+    comment,
+    post,
+    sourceUrl,
+    runState,
+}) {
+    const recordId = comment.name || comment.id;
+    if (!recordId || runState.seenComments.has(recordId)) {
+        return false;
+    }
+
+    if (runState.commentsSavedForPost(post.id) >= maxCommentsPerPost) {
+        return false;
+    }
+
+    const body = nonEmptyString(comment.body);
+    const html = decodeHtml(comment.body_html);
+
+    if (!body && !html) {
+        return false;
+    }
+
+    const record = compactRecord({
+        dataType: 'comment',
+        id: comment.name || null,
+        parsedId: comment.id || null,
+        url: absoluteRedditUrl(comment.permalink),
+        permalink: comment.permalink || null,
+        parentId: comment.parent_id || null,
+        postId: post.name || null,
+        parsedPostId: post.id || null,
+        postTitle: post.title || null,
+        postAuthor: post.author || null,
+        postUrl: absoluteRedditUrl(post.permalink),
+        username: comment.author || null,
+        userId: comment.author_fullname || null,
+        communityName: comment.subreddit_name_prefixed || post.subreddit_name_prefixed || null,
+        parsedCommunityName: comment.subreddit || post.subreddit || null,
+        subredditId: comment.subreddit_id || post.subreddit_id || null,
+        body,
+        html,
+        depth: comment.depth ?? 0,
+        upVotes: comment.score ?? 0,
+        ups: comment.ups ?? 0,
+        downs: comment.downs ?? 0,
+        controversiality: comment.controversiality ?? 0,
+        totalAwardsReceived: comment.total_awards_received ?? 0,
+        isSubmitter: Boolean(comment.is_submitter),
+        isStickied: Boolean(comment.stickied),
+        isLocked: Boolean(comment.locked),
+        isArchived: Boolean(comment.archived),
+        isCollapsed: Boolean(comment.collapsed),
+        authorIsBlocked: Boolean(comment.author_is_blocked),
+        authorPremium: Boolean(comment.author_premium),
+        authorFlairText: comment.author_flair_text || null,
+        authorFlairRichtext: joinRichText(comment.author_flair_richtext),
+        distinguished: comment.distinguished || null,
+        createdAt: toIsoString(comment.created_utc),
+        editedAt: toEditedIsoString(comment.edited),
+        scrapedAt: new Date().toISOString(),
+        sourceUrl,
+        retrievalSource: 'comment_thread',
+    });
+
+    await Actor.pushData(record);
+    const currentState = runState;
+    currentState.seenComments.add(recordId);
+    currentState.commentsSaved += 1;
+    currentState.commentsSavedByPost.set(
+        post.id,
+        currentState.commentsSavedForPost(post.id) + 1,
     );
-  }
+
+    return true;
 }
 
-// Create proxy configuration
-const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
+async function createVerifiedSession({ proxyUrl, seedUrl }) {
+    const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+    const browser = await firefox.launch({
+        headless: true,
+        proxy: proxyUrl ? toPlaywrightProxy(proxyUrl) : undefined,
+    });
+    const context = await browser.newContext({
+        userAgent,
+        locale: 'en-US',
+        viewport: { width: 1440, height: 900 },
+    });
+    const page = await context.newPage();
 
-// Create HttpCrawler
-const crawler = new HttpCrawler({
-  proxyConfiguration,
-  requestQueue,
-  maxRequestRetries,
-  maxConcurrency,
-  useSessionPool: true,
-  persistCookiesPerSession: true,
-  sessionPoolOptions: {
-    maxPoolSize: Math.max(20, maxConcurrency * 2),
-    sessionOptions: {
-      maxUsageCount: 50,
-    },
-  },
+    await page.route('**/*', (route) => {
+        const type = route.request().resourceType();
+        const url = route.request().url();
 
-  additionalMimeTypes: ["application/json"],
+        if (
+            ['image', 'font', 'media', 'stylesheet'].includes(type) ||
+            url.includes('googletagmanager') ||
+            url.includes('google-analytics') ||
+            url.includes('doubleclick') ||
+            url.includes('redditstatic.com/desktop2x/img')
+        ) {
+            return route.abort();
+        }
 
-  preNavigationHooks: [
-    async ({ request, session }) => {
-      const userAgent = getSessionUserAgent(session);
-      request.headers = {
-        ...(request.headers || {}),
-        "User-Agent": userAgent,
-        Accept: "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept-Encoding": "gzip, deflate, br",
-        Referer: `${REDDIT_ORIGIN}/`,
-        Origin: REDDIT_ORIGIN,
-      };
-    },
-  ],
+        return route.continue();
+    });
 
-  requestHandler: async ({ request, json, log, response, session }) => {
-    const statusCode = response?.statusCode;
-    if (statusCode === 404) {
-      log.warning(`Not found (404): ${request.url}`);
-      return;
+    const capturedHeaders = {};
+    page.on('request', (request) => {
+        if (!request.url().includes('reddit.com')) {
+            return;
+        }
+
+        const headers = request.headers();
+        for (const key of ['accept-language', 'origin', 'referer']) {
+            if (headers[key] && !capturedHeaders[key]) {
+                capturedHeaders[key] = headers[key];
+            }
+        }
+    });
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForTimeout(5000);
+
+        const verificationUrl = buildVerificationUrl(seedUrl);
+        const status = await page.evaluate(async (url) => {
+            const response = await fetch(url, {
+                credentials: 'include',
+                headers: { accept: 'application/json, text/plain, */*' },
+            });
+            return response.status;
+        }, verificationUrl).catch(() => 0);
+
+        if (status === 200) {
+            const cookies = await context.cookies(REDDIT_ORIGIN);
+            const cookieHeader = cookies
+                .map(({ name, value }) => `${name}=${value}`)
+                .join('; ');
+
+            if (!cookieHeader) {
+                throw new Error('Verified session did not expose cookies for Reddit.');
+            }
+
+            return {
+                browser,
+                context,
+                page,
+                userAgent,
+                proxyUrl,
+                cookieHeader,
+                headers: {
+                    'accept-language': capturedHeaders['accept-language'] || 'en-US,en;q=0.9',
+                    origin: capturedHeaders.origin || REDDIT_ORIGIN,
+                    referer: capturedHeaders.referer || `${REDDIT_ORIGIN}/`,
+                },
+            };
+        }
+
+        log.warning('Reddit session verification failed, retrying bootstrap.', {
+            attempt,
+            status,
+            seedUrl,
+        });
     }
 
-    if (statusCode && [401, 403, 429, 503].includes(statusCode)) {
-      if (session) session.markBad();
-      throw new Error(`Blocked with status ${statusCode}`);
+    await closeSession({ browser, context, page });
+    throw new Error(`Unable to verify a Reddit session for ${seedUrl}.`);
+}
+
+async function fetchJsonWithSession({
+    state: runState,
+    url,
+    referer,
+    seedUrl,
+}) {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const response = await gotScraping.get(url, {
+            throwHttpErrors: false,
+            proxyUrl: runState.session.proxyUrl,
+            timeout: { request: 30000 },
+            headers: {
+                'user-agent': runState.session.userAgent,
+                accept: JSON_ACCEPT_HEADER,
+                'accept-language': runState.session.headers['accept-language'],
+                origin: runState.session.headers.origin,
+                referer: referer || runState.session.headers.referer,
+                cookie: runState.session.cookieHeader,
+            },
+        });
+
+        if (response.statusCode === 200) {
+            try {
+                return JSON.parse(response.body);
+            } catch (error) {
+                throw new Error(`Invalid JSON from ${url}: ${error.message}`);
+            }
+        }
+
+        if (response.statusCode === 403 && attempt === 1) {
+            log.warning('Received 403 from Reddit JSON endpoint, refreshing browser session.', { url });
+            await closeSession(runState.session);
+            const currentState = runState;
+            currentState.session = await createVerifiedSession({
+                proxyUrl: sharedProxyUrl,
+                seedUrl,
+            });
+            continue;
+        }
+
+        throw new Error(`Request failed with status ${response.statusCode} for ${url}.`);
     }
 
-    if (!json) {
-      if (session) session.markBad();
-      throw new Error(`Missing JSON response for ${request.url}`);
+    throw new Error(`Unable to fetch ${url} after retrying the verified session.`);
+}
+
+function shouldIncludePost(post) {
+    if (!post || post.kind === 'more') {
+        return false;
     }
 
-    if (session) session.markGood();
+    if (post.stickied || (!includeNSFW && post.over_18)) {
+        return false;
+    }
 
-    if (debugMode) {
-      log.info(`Processing ${request.url} (Type: ${request.userData.type})`);
-    } else {
-      log.info(`Processing ${request.url}`);
+    if (!maxPostAgeDays) {
+        return true;
+    }
+
+    const createdAt = post.created_utc ? new Date(post.created_utc * 1000) : null;
+    if (!createdAt || Number.isNaN(createdAt.getTime())) {
+        return true;
+    }
+
+    const ageMs = Date.now() - createdAt.getTime();
+    return ageMs <= maxPostAgeDays * 24 * 60 * 60 * 1000;
+}
+
+function detectTargetType(url) {
+    if (url.includes('/comments/')) {
+        return 'post';
+    }
+
+    if (url.includes('/user/') || url.includes('/u/')) {
+        return 'user';
+    }
+
+    return 'community';
+}
+
+function normalizeRedditUrl(rawUrl) {
+    if (!rawUrl) {
+        return null;
     }
 
     try {
-      const type = request.userData.type;
+        const url = new URL(rawUrl, REDDIT_ORIGIN);
+        if (!url.hostname.endsWith('reddit.com')) {
+            return null;
+        }
 
-      switch (type) {
-        case "post":
-          log.info(`Processing post json : ${json}`);
-          await handlePost(json, request, log);
-          break;
-        case "community":
-          await handleCommunityListing(json, request, log);
-          break;
-        case "user":
-          await handleUserPosts(json, request, log);
-          break;
-        case "comments":
-          await handleComments(json, request, log);
-          break;
-        default:
-          // Legacy handling
-          if (request.userData.isPost) {
-            await handlePost(json, request, log);
-          } else if (request.userData.isUser) {
-            await handleUserPosts(json, request, log);
-          } else {
-            await handleCommunityListing(json, request, log);
-          }
-      }
-    } catch (error) {
-      log.error(`Failed to process ${request.url}: ${error.message}`);
-      if (debugMode) {
-        console.error("Full error:", error);
-      }
-      throw error;
+        url.hostname = 'www.reddit.com';
+        url.search = '';
+        url.hash = '';
+        url.pathname = url.pathname.replace(/\.json$/i, '').replace(/\/$/, '');
+        return url.toString();
+    } catch {
+        return null;
     }
-  },
-
-  failedRequestHandler: async ({ request, log, error }) => {
-    log.error(`Request ${request.url} failed after retries: ${error.message}`);
-  },
-});
-
-// Handle specific post
-async function handlePost(json, request, log) {
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, skipping");
-    return;
-  }
-
-  if (totalPostsScraped >= maxPostCount) {
-    log.info("Max post count reached, skipping");
-    return;
-  }
-
-  if (!Array.isArray(json) || json.length < 1) {
-    log.warning("Invalid post response format");
-    return;
-  }
-
-  const postListing = json[0];
-  const postData = postListing?.data?.children?.[0]?.data;
-
-  if (!postData) {
-    log.warning("No post data found");
-    return;
-  }
-
-  // Skip stickied posts
-  if (postData.stickied) {
-    if (debugMode) log.info(`Skipping stickied post: ${postData.title}`);
-    return;
-  }
-
-  if (!includeNSFW && postData.over_18) {
-    log.info(`Skipping NSFW post: ${postData.title}`);
-    return;
-  }
-
-  // Check post date limit
-  if (!meetsDateLimit(postData)) {
-    if (debugMode)
-      log.info(`Skipping post outside date limit: ${postData.title}`);
-    return;
-  }
-
-  // Check maxPostAgeDays
-  if (!meetsFilterPostDays(postData)) {
-    if (debugMode)
-      log.info(`Skipping post outside maxPostAgeDays: ${postData.title}`);
-    return;
-  }
-
-  const post = extractPostData(postData);
-
-  if (canPushMoreItems()) {
-    await Actor.pushData(post);
-    totalItemsPushed++;
-    totalPostsScraped++;
-    incrementUrlPostCount(request.userData.baseUrl);
-  } else {
-    return;
-  }
-
-  log.info(
-    `Extracted post: ${post.title} (Total posts: ${totalPostsScraped}/${maxPostCount})`
-  );
-
-  // Scrape comments only if maxComments > 0 and not skipping
-  if (!skipComments && maxComments > 0 && postData.permalink) {
-    const commentsUrl = buildJsonUrl(postData.permalink);
-    await requestQueue.addRequest({
-      url: commentsUrl,
-      userData: {
-        type: "comments",
-        postId: postData.id,
-        postTitle: postData.title,
-        communityName: postData.subreddit_name_prefixed || null,
-      },
-    });
-    if (debugMode) {
-      log.info(`Added comments URL for post: ${postData.title}`);
-    }
-  }
 }
 
-// Handle comments - flatten structure and limit per post
-async function handleComments(json, request, log) {
-  // if (!Array.isArray(json) || json.length < 2) {
-  //   log.warning('Invalid comments response format');
-  //   // Push post without comments
-  //   const postId = request.userData.postId;
-  //   const post = postsMap.get(postId);
-  //   if (post && canPushMoreItems()) {
-  //     await Actor.pushData(post);
-  //     totalItemsPushed++;
-  //     postsMap.delete(postId);
-  //   }
-  //   return;
-  // }
-
-  const commentsListing = json[1];
-  const comments = commentsListing?.data?.children;
-
-  // if (!comments || !Array.isArray(comments)) {
-  //   log.warning("No comments found");
-  //   // Push post without comments
-  //   const postId = request.userData.postId;
-  //   const post = postsMap.get(postId);
-  //   if (post && canPushMoreItems()) {
-  //     await Actor.pushData(post);
-  //     totalItemsPushed++;
-  //     postsMap.delete(postId);
-  //   }
-  //   return;
-  // }
-
-  const postId = request.userData.postId;
-  const postTitle = request.userData.postTitle;
-  const communityName = request.userData.communityName;
-
-  // Flatten all comments (no nested structure) with hard cap
-  function flattenComments(commentsList) {
-    const results = [];
-
-    function recurse(list) {
-      if (!Array.isArray(list)) return;
-      for (const item of list) {
-        if (results.length >= maxComments) return; // strict cap
-        if (item.kind !== "t1") continue;
-        const data = item.data;
-        if (
-          !data ||
-          !data.body ||
-          data.body === "[deleted]" ||
-          data.body === "[removed]"
-        )
-          continue;
-
-        let numberOfReplies = 0;
-        if (
-          data.replies &&
-          typeof data.replies === "object" &&
-          data.replies.data?.children
-        ) {
-          numberOfReplies = data.replies.data.children.filter(
-            (c) => c.kind === "t1"
-          ).length;
-        }
-
-        const commentData = {
-          id: data.name || null,
-          parsedId: data.id || null,
-          url: data.permalink
-            ? `${OUTPUT_REDDIT_ORIGIN}${data.permalink}`
-            : null,
-          postId: `t3_${postId}`,
-          parentId: data.parent_id || null,
-          username: data.author || null,
-          userId: data.author_fullname || null,
-          category: communityName?.replace("r/", "") || null,
-          communityName: communityName || null,
-          body: data.body || null,
-          createdAt: data.created_utc
-            ? new Date(data.created_utc * 1000).toISOString()
-            : null,
-          scrapedAt: new Date().toISOString(),
-          upVotes: data.score || 0,
-          numberOfreplies: numberOfReplies,
-          html: data.body_html
-            ? data.body_html
-                .replace(/&amp;/g, "&")
-                .replace(/&lt;/g, "<")
-                .replace(/&gt;/g, ">")
-                .replace(/&quot;/g, '"')
-                .replace(/&#39;/g, "'")
-            : null,
-          dataType: "comment",
-        };
-
-        results.push(commentData);
-
-        if (results.length >= maxComments) return; // stop immediately if cap reached
-
-        if (
-          data.replies &&
-          typeof data.replies === "object" &&
-          data.replies.data?.children
-        ) {
-          recurse(data.replies.data.children);
-        }
-
-        if (results.length >= maxComments) return;
-      }
+function buildListingUrl(baseUrl, { sort: sortParam, time: timeParam, after }) {
+    const url = new URL(`${baseUrl}.json`);
+    url.searchParams.set('raw_json', '1');
+    if (sortParam) {
+        url.searchParams.set('sort', sortParam);
     }
-
-    recurse(commentsList);
-    return results;
-  }
-
-  const extractedComments = flattenComments(comments).slice(0, maxComments); // defensive slice
-  const commentCount = extractedComments.length;
-  let pushedCount = 0;
-
-  // Then push comments up to the limit
-  for (const comment of extractedComments) {
-    if (!canPushMoreItems()) {
-      log.info(
-        `Reached maxItems limit (${maxItems ?? "unlimited"}). Stopping comment push.`
-      );
-      break;
+    if (sortParam === 'top' && timeParam) {
+        url.searchParams.set('t', timeParam);
     }
-    if (!canPushMoreCommentsItems(postId)) {
-      log.info(
-        `Reached maxComments per post limit (${maxComments}) for post ${postId}.`
-      );
-      break;
-    }
-    await Actor.pushData(comment);
-    totalItemsPushed++;
-    totalCommentsScraped++;
-    pushedCount++;
-    incrementCommentCountLimit(postId);
-  }
-
-  log.info(
-    `Extracted ${pushedCount}/${commentCount} comments for post: ${postTitle} (Total comments: ${totalCommentsScraped}, Total items: ${totalItemsPushed}/${maxItems ?? "unlimited"})`
-  );
-}
-
-// Handle community/subreddit listing
-async function handleCommunityListing(json, request, log) {
-    const currentPage = request.userData.page || 1;
-    const baseUrl = request.userData.baseUrl;
-  
-    // Check if we should skip this page based on startPage
-    if (currentPage < startPage) {
-      if (debugMode)
-        log.info(`Skipping page ${currentPage} (startPage=${startPage}), continuing to next page`);
-      
-      // Don't scrape, just paginate to reach startPage
-      const after = json?.data?.after;
-      if (after) {
-        const nextUrl = buildListingUrl(baseUrl, { sort, time, after });
-        await requestQueue.addRequest({
-          url: nextUrl,
-          userData: {
-            page: currentPage + 1,
-            baseUrl: baseUrl,
-            type: "community",
-          },
-        });
-      }
-      return;
-    }
-  
-    // Check if we've exceeded endPage
-    if (endPage !== null && currentPage > endPage) {
-      log.info(`Reached endPage limit (${endPage}). Stopping pagination.`);
-      return;
-    }
-  
-    if (!canPushMoreItems()) {
-      log.info("Max items limit reached, stopping");
-      return;
-    }
-  
-    if (!canUrlScrapeMorePosts(baseUrl)) {
-      const urlCount = urlPostCounts.get(baseUrl) || 0;
-      log.info(`URL reached its post limit (${urlCount}/${postsPerUrl}). Stopping pagination for this URL.`);
-      return;
-    }
-  
-    const data = json?.data;
-    if (!data) {
-      log.warning("No data in response");
-      return;
-    }
-  
-    const children = data.children;
-    if (!children || !Array.isArray(children)) {
-      log.warning("No children found in response");
-      return;
-    }
-  
-    let postCount = 0;
-    for (const child of children) {
-      if (!canPushMoreItems()) {
-        log.info(`Reached maxItems limit (${maxItems ?? "unlimited"}). Stopping.`);
-        break;
-      }
-      if (!canUrlScrapeMorePosts(baseUrl)) {
-        const urlCount = urlPostCounts.get(baseUrl) || 0;
-        log.info(`URL reached its post limit (${urlCount}/${postsPerUrl}). Stopping.`);
-        break;
-      }
-  
-      if (child.kind !== "t3") continue;
-  
-      const post = child.data;
-  
-      // Skip stickied posts
-      if (post.stickied) {
-        if (debugMode) log.info(`Skipping stickied post: ${post.title}`);
-        continue;
-      }
-  
-      if (!includeNSFW && post.over_18) {
-        if (debugMode) log.info(`Skipping NSFW post: ${post.title}`);
-        continue;
-      }
-  
-      // Check post date limit
-      if (!meetsDateLimit(post)) {
-        if (debugMode) log.info(`Skipping post outside date limit: ${post.title}`);
-        continue;
-      }
-
-      // Check maxPostAgeDays
-      if (!meetsFilterPostDays(post)) {
-        if (debugMode) log.info(`Skipping post outside maxPostAgeDays: ${post.title}`);
-        continue;
-      }
-  
-      const postData = extractPostData(post);
-  
-      // Store post in map
-      postsMap.set(post.id, postData);
-      postCount++;
-      totalPostsScraped++;
-      incrementUrlPostCount(baseUrl);
-  
-      // Scrape comments only if maxComments > 0 and not skipping
-      if (!skipComments && maxComments > 0 && post.permalink) {
-        const commentsUrl = buildJsonUrl(post.permalink);
-        await requestQueue.addRequest({
-          url: commentsUrl,
-          userData: {
-            type: "comments",
-            postId: post.id,
-            postTitle: post.title,
-            communityName: post.subreddit_name_prefixed || null,
-          },
-        });
-      } else {
-        // If not scraping comments, push post immediately
-        if (canPushMoreItems()) {
-          await Actor.pushData(postData);
-          totalItemsPushed++;
-          postsMap.delete(post.id);
-        }
-      }
-    }
-  
-    const urlCount = urlPostCounts.get(baseUrl) || 0;
-    log.info(
-      `Extracted ${postCount} posts from page ${currentPage} (URL: ${urlCount}/${postsPerUrl}, Total: ${totalPostsScraped}/${maxPostCount}, Items: ${totalItemsPushed}/${maxItems ?? "unlimited"})`
-    );
-  
-    // Handle pagination
-    if (canPushMoreItems() && canUrlScrapeMorePosts(baseUrl)) {
-      const after = data.after;
-  
-      if (after && (endPage === null || currentPage < endPage)) {
-        const nextUrl = buildListingUrl(baseUrl, { sort, time, after });
-  
-        await requestQueue.addRequest({
-          url: nextUrl,
-          userData: {
-            page: currentPage + 1,
-            baseUrl: baseUrl,
-            type: "community",
-          },
-        });
-  
-        if (debugMode) {
-          log.info(`Added page ${currentPage + 1} to queue`);
-        }
-      } else if (endPage !== null && currentPage >= endPage) {
-        log.info(`Reached endPage (${endPage}). No more pages will be added.`);
-      }
-    }
-  }
-
-
-// Handle user posts
-async function handleUserPosts(json, request, log) {
-  if (skipUserPosts) {
-    log.info("Skipping user posts (skipUserPosts=true)");
-    return;
-  }
-
-  const currentPage = request.userData.page || 1;
-  const baseUrl = request.userData.baseUrl;
-
-  // Check page range
-  if (currentPage < startPage) {
-    if (debugMode)
-      log.info(`Skipping page ${currentPage} (startPage=${startPage}), continuing to next page`);
-    
-    // Don't scrape, just paginate to reach startPage
-    const after = json?.data?.after;
     if (after) {
-      const nextUrl = buildListingUrl(baseUrl, { after });
-      await requestQueue.addRequest({
-        url: nextUrl,
-        userData: {
-          page: currentPage + 1,
-          baseUrl: baseUrl,
-          type: "user",
-        },
-      });
+        url.searchParams.set('after', after);
     }
-    return;
-  }
-
-  if (endPage !== null && currentPage > endPage) {
-    log.info(`Reached endPage limit (${endPage}). Stopping pagination.`);
-    return;
-  }
-
-  if (!canPushMoreItems()) {
-    log.info("Max items limit reached, stopping");
-    return;
-  }
-
-  if (!canUrlScrapeMorePosts(baseUrl)) {
-    const urlCount = urlPostCounts.get(baseUrl) || 0;
-    log.info(`URL reached its post limit (${urlCount}/${postsPerUrl}). Stopping.`);
-    return;
-  }
-
-  const data = json?.data;
-
-  if (!data) {
-    log.warning("No data in user response");
-    return;
-  }
-
-  const children = data.children;
-
-  if (!children || !Array.isArray(children)) {
-    log.warning("No children found in user response");
-    return;
-  }
-
-  let postCount = 0;
-  for (const child of children) {
-    if (!canPushMoreItems()) break;
-    if (!canUrlScrapeMorePosts(baseUrl)) break;
-
-    if (child.kind !== "t3") continue;
-
-    const post = child.data;
-
-    // Skip stickied posts
-    if (post.stickied) {
-      if (debugMode) log.info(`Skipping stickied post: ${post.title}`);
-      continue;
-    }
-
-    if (!includeNSFW && post.over_18) {
-      if (debugMode) log.info(`Skipping NSFW post: ${post.title}`);
-      continue;
-    }
-
-    // Check post date limit
-    if (!meetsDateLimit(post)) {
-      if (debugMode)
-        log.info(`Skipping post outside date limit: ${post.title}`);
-      continue;
-    }
-
-    // Check maxPostAgeDays
-    if (!meetsFilterPostDays(post)) {
-      if (debugMode)
-        log.info(`Skipping post outside maxPostAgeDays: ${post.title}`);
-      continue;
-    }
-
-    const postData = extractPostData(post);
-
-    // Store post in map
-    postsMap.set(post.id, postData);
-    postCount++;
-    totalPostsScraped++;
-    incrementUrlPostCount(baseUrl);
-
-    // Scrape comments only if maxComments > 0 and not skipping
-    if (!skipComments && maxComments > 0 && post.permalink) {
-      const commentsUrl = buildJsonUrl(post.permalink);
-      await requestQueue.addRequest({
-        url: commentsUrl,
-        userData: {
-          type: "comments",
-          postId: post.id,
-          postTitle: post.title,
-          communityName: post.subreddit_name_prefixed || null,
-        },
-      });
-    } else {
-      // If not scraping comments, push post immediately
-      if (canPushMoreItems()) {
-        await Actor.pushData(postData);
-        totalItemsPushed++;
-        postsMap.delete(post.id);
-      }
-    }
-  }
-
-  const urlCount = urlPostCounts.get(baseUrl) || 0;
-  log.info(
-    `Extracted ${postCount} posts from user page ${currentPage} (URL: ${urlCount}/${postsPerUrl}, Total: ${totalPostsScraped}/${maxPostCount})`
-  );
-
-  // Handle pagination for user posts
-  if (canPushMoreItems() && canUrlScrapeMorePosts(baseUrl)) {
-    const after = data.after;
-
-    if (after && (endPage === null || currentPage < endPage)) {
-      const nextUrl = buildListingUrl(baseUrl, { after });
-
-      await requestQueue.addRequest({
-        url: nextUrl,
-        userData: {
-          page: currentPage + 1,
-          baseUrl: baseUrl,
-          type: "user",
-        },
-      });
-    }
-  }
+    return url.toString();
 }
 
-// Extract images from post
-function extractImages(post) {
-  const images = [];
+function buildPostJsonUrl(url) {
+    const parsed = new URL(`${url}.json`);
+    parsed.searchParams.set('raw_json', '1');
+    return parsed.toString();
+}
 
-  // Check preview images
-  if (post.preview?.images?.[0]) {
-    const previewImage = post.preview.images[0];
-    if (previewImage.source?.url) {
-      images.push(previewImage.source.url.replace(/&amp;/g, "&"));
+function buildVerificationUrl(seedUrl) {
+    const targetType = detectTargetType(seedUrl);
+    if (targetType === 'post') {
+        return buildPostJsonUrl(seedUrl);
     }
-  }
 
-  // Check media metadata (for galleries)
-  if (post.media_metadata) {
-    Object.values(post.media_metadata).forEach((media) => {
-      if (media.s?.u) {
-        images.push(media.s.u.replace(/&amp;/g, "&"));
-      }
-    });
-  }
-
-  return images;
+    return buildListingUrl(seedUrl, { sort: 'new', time: 'all' });
 }
 
-// Helper function to check if URL is an image
-function isImageUrl(url) {
-  if (!url) return false;
-  return /\.(jpg|jpeg|png|gif|webp)$/i.test(url);
+function buildMoreChildrenUrl(linkId, childrenIds) {
+    const url = new URL(`${REDDIT_ORIGIN}/api/morechildren.json`);
+    url.searchParams.set('api_type', 'json');
+    url.searchParams.set('link_id', linkId);
+    url.searchParams.set('children', childrenIds.join(','));
+    url.searchParams.set('limit_children', 'false');
+    url.searchParams.set('raw_json', '1');
+    return url.toString();
 }
 
-// Helper function to check if URL is a Reddit post link
-function isRedditPostUrl(url) {
-  if (!url) return false;
-  return url.includes("reddit.com") || url.startsWith("/r/");
-}
-
-// Extract post data helper
-function extractPostData(post) {
-  const postId = post.id || null;
-  const fullId = post.name || null;
-  const permalink = post.permalink || null;
-
-  const selftext = post.selftext || "";
-  const body = selftext.trim() !== "" ? selftext : null;
-
-  let html = post.selftext_html || null;
-  if (html) {
-    html = html
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'");
-  }
-
-  // Get the URL from post
-  let postUrl = post.url || null;
-
-  // Determine if this should be in the link field
-  // link should only contain external links, NOT images or Reddit links
-  let externalLink = null;
-  if (postUrl && !isImageUrl(postUrl) && !isRedditPostUrl(postUrl)) {
-    externalLink = postUrl;
-  }
-
-  return {
-    id: fullId,
-    parsedId: postId,
-    url: permalink ? `${OUTPUT_REDDIT_ORIGIN}${permalink}` : null,
-    username: post.author || null,
-    userId: post.author_fullname || null,
-    title: post.title || null,
-    communityName: post.subreddit_name_prefixed || null,
-    parsedCommunityName: post.subreddit || null,
-    body: body,
-    html: html,
-    link: externalLink,
-    numberOfComments: post.num_comments || 0,
-    flair: post.link_flair_text || null,
-    upVotes: post.score || 0,
-    upVoteRatio: post.upvote_ratio || 0,
-    isVideo: post.is_video || false,
-    isAd: post.promoted || false,
-    over18: post.over_18 || false,
-    thumbnailUrl: post.thumbnail || null,
-    imageUrls: extractImages(post),
-    createdAt: post.created_utc
-      ? new Date(post.created_utc * 1000).toISOString()
-      : null,
-    scrapedAt: new Date().toISOString(),
-    dataType: "post",
-  };
-}
-
-// Run the crawler
-await crawler.run();
-
-// Push any remaining posts without comments
-for (const [postId, post] of postsMap.entries()) {
-  if (canPushMoreItems()) {
-    await Actor.pushData(post);
-    totalItemsPushed++;
-    if (debugMode) {
-      console.log(`Pushed remaining post without comments: ${post.title}`);
+function absoluteRedditUrl(path) {
+    if (!path) {
+        return null;
     }
-  }
+
+    if (/^https?:\/\//i.test(path)) {
+        return path;
+    }
+
+    return `${REDDIT_ORIGIN}${path}`;
 }
 
-// Log final statistics
-// Pretty / Human-Readable Final Statistics Log
-console.log("\n=====================================================");
-console.log("           🌐 Reddit Scraping Summary Report");
-console.log("=====================================================\n");
+function extractExternalLink(url) {
+    if (!url || !/^https?:\/\//i.test(url) || url.includes('reddit.com')) {
+        return null;
+    }
 
-// console.log("📊 **Scraping Overview**");
-// console.log("---------------------------------------------");
-// console.log(`• Total Items Scraped   : ${totalItemsPushed}`);
-// console.log(`• Posts Scraped         : ${totalPostsScraped}`);
-// console.log(`• Comments Scraped      : ${totalCommentsScraped}`);
-// console.log(`• Communities Scraped   : ${totalCommunitiesScraped}`);
+    return url;
+}
 
-console.log("⚙️ **Configuration Used**");
-console.log("---------------------------------------------");
-console.log(`• Max Post Count        : ${maxPostCount}`);
-console.log(`• Max Comments Per Post : ${maxComments}`);
-console.log(`• Sort Mode             : ${sort}`);
-console.log(`• Time Range            : ${time}`);
-console.log(`• Include NSFW          : ${includeNSFW}`);
-console.log(`• max Post Age Days      : ${maxPostAgeDays}\n`);
+function collectImageUrls(post) {
+    const images = new Set();
 
-console.log("✅ Scraping Completed Successfully!");
-console.log("=====================================================\n");
+    if (post.preview?.images?.[0]?.source?.url) {
+        images.add(normalizePreviewUrl(post.preview.images[0].source.url));
+    }
 
+    if (post.media_metadata) {
+        for (const media of Object.values(post.media_metadata)) {
+            if (media?.s?.u) {
+                images.add(normalizePreviewUrl(media.s.u));
+            }
+        }
+    }
 
-await Actor.exit();
+    return [...images].filter(Boolean);
+}
+
+function normalizePreviewUrl(url) {
+    return typeof url === 'string'
+        ? decodeHtml(url)
+        : null;
+}
+
+function inferMediaType(post) {
+    if (post.is_video) {
+        return 'video';
+    }
+    if (collectImageUrls(post).length > 0) {
+        return 'image';
+    }
+    if (post.is_self) {
+        return 'text';
+    }
+    if (extractExternalLink(post.url)) {
+        return 'link';
+    }
+    return null;
+}
+
+function decodeHtml(value) {
+    if (typeof value !== 'string' || value.length === 0) {
+        return null;
+    }
+
+    return value
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'");
+}
+
+function toIsoString(timestamp) {
+    if (!timestamp && timestamp !== 0) {
+        return null;
+    }
+
+    const date = new Date(Number(timestamp) * 1000);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function toEditedIsoString(value) {
+    if (!value || typeof value !== 'number') {
+        return null;
+    }
+
+    return toIsoString(value);
+}
+
+function joinRichText(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+        return null;
+    }
+
+    const values = items
+        .map((item) => item?.t)
+        .filter(Boolean);
+
+    return values.length > 0 ? values.join(' ') : null;
+}
+
+function nonEmptyString(value) {
+    if (typeof value !== 'string') {
+        return null;
+    }
+
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
+
+function compactRecord(record) {
+    return Object.fromEntries(Object.entries(record).filter(([, value]) => {
+        if (value === null || value === undefined || value === '') {
+            return false;
+        }
+
+        if (Array.isArray(value) && value.length === 0) {
+            return false;
+        }
+
+        return true;
+    }));
+}
+
+function chunk(items, size) {
+    const chunks = [];
+
+    for (let index = 0; index < items.length; index += size) {
+        chunks.push(items.slice(index, index + size));
+    }
+
+    return chunks;
+}
+
+function toPlaywrightProxy(proxyUrl) {
+    const parsed = new URL(proxyUrl);
+    return {
+        server: `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`,
+        username: decodeURIComponent(parsed.username),
+        password: decodeURIComponent(parsed.password),
+    };
+}
+
+async function closeSession(session) {
+    await session?.page?.close().catch(() => {});
+    await session?.context?.close().catch(() => {});
+    await session?.browser?.close().catch(() => {});
+}
+
+async function readLocalInput() {
+    try {
+        const raw = await readFile(new URL('../input.json', import.meta.url), 'utf8');
+        return JSON.parse(raw);
+    } catch {
+        return {};
+    }
+}
