@@ -1,11 +1,13 @@
 import { readFile } from 'node:fs/promises';
 
 import { Actor, log } from 'apify';
-import { gotScraping } from 'got-scraping';
 import { firefox } from 'playwright';
 
 const REDDIT_ORIGIN = 'https://www.reddit.com';
 const JSON_ACCEPT_HEADER = 'application/json, text/plain, */*';
+const COMMENT_FETCH_CONCURRENCY = 4;
+const SESSION_VERIFY_TIMEOUT_MS = 12000;
+const SESSION_VERIFY_INTERVAL_MS = 250;
 const USER_AGENTS = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.5; rv:147.0) Gecko/20100101 Firefox/147.0',
@@ -16,13 +18,24 @@ await Actor.init();
 
 const actorInput = await Actor.getInput();
 const input = actorInput ?? await readLocalInput();
+const maxPostCount = firstFiniteInteger(
+    input.maxPostCount,
+    input.resultsWanted,
+    input.results_wanted,
+    input.maxResults,
+    10,
+);
+const maxCommentsPerPost = firstFiniteInteger(
+    input.maxCommentsPerPost,
+    input.maxComments,
+    input.max_comments_per_post,
+    10,
+);
 const {
     startUrls = [],
     sort = 'new',
     time = 'all',
     includeNSFW = false,
-    maxPostCount = 10,
-    maxCommentsPerPost = 10,
     maxPostAgeDays = null,
     skipComments = false,
     proxy: proxyInput,
@@ -124,7 +137,15 @@ async function processListingTarget({ target, postsLimit, state: runState }) {
     let postsForTarget = 0;
 
     while (postsForTarget < postsLimit && runState.postsSaved < maxPostCount) {
-        const listingUrl = buildListingUrl(target.normalizedUrl, { sort, time, after });
+        const commentTasks = [];
+        const remainingPosts = Math.min(postsLimit - postsForTarget, maxPostCount - runState.postsSaved);
+        const listingUrl = buildListingUrl(target.normalizedUrl, {
+            sort,
+            time,
+            after,
+            limit: Math.min(100, Math.max(1, remainingPosts)),
+            count: postsForTarget,
+        });
         const payload = await fetchJsonWithSession({
             state: runState,
             url: listingUrl,
@@ -166,12 +187,16 @@ async function processListingTarget({ target, postsLimit, state: runState }) {
             postsForTarget += 1;
 
             if (!skipComments && maxCommentsPerPost > 0) {
-                await collectCommentsForPost({
+                commentTasks.push(() => collectCommentsForPost({
                     post,
                     state: runState,
                     sourceUrl: target.normalizedUrl,
-                });
+                }));
             }
+        }
+
+        if (commentTasks.length > 0) {
+            await runTasksWithConcurrency(commentTasks, COMMENT_FETCH_CONCURRENCY);
         }
 
         after = payload?.data?.after;
@@ -235,7 +260,7 @@ async function savePostRecord({
         id: post.name || null,
         parsedId: post.id || null,
         url: absoluteRedditUrl(post.permalink),
-        permalink: post.permalink || null,
+        permalink: absoluteRedditUrl(post.permalink),
         title: post.title || null,
         body: nonEmptyString(post.selftext),
         html: decodeHtml(post.selftext_html),
@@ -421,7 +446,7 @@ async function saveCommentRecord({
         id: comment.name || null,
         parsedId: comment.id || null,
         url: absoluteRedditUrl(comment.permalink),
-        permalink: comment.permalink || null,
+        permalink: absoluteRedditUrl(comment.permalink),
         parentId: comment.parent_id || null,
         postId: post.name || null,
         parsedPostId: post.id || null,
@@ -516,34 +541,18 @@ async function createVerifiedSession({ proxyUrl, seedUrl }) {
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {
         await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-        await page.waitForTimeout(5000);
 
         const verificationUrl = buildVerificationUrl(seedUrl);
-        const status = await page.evaluate(async (url) => {
-            const response = await fetch(url, {
-                credentials: 'include',
-                headers: { accept: 'application/json, text/plain, */*' },
-            });
-            return response.status;
-        }, verificationUrl).catch(() => 0);
+        const status = await waitForVerifiedApiAccess(page, verificationUrl);
 
         if (status === 200) {
-            const cookies = await context.cookies(REDDIT_ORIGIN);
-            const cookieHeader = cookies
-                .map(({ name, value }) => `${name}=${value}`)
-                .join('; ');
-
-            if (!cookieHeader) {
-                throw new Error('Verified session did not expose cookies for Reddit.');
-            }
-
+            await page.close().catch(() => {});
             return {
                 browser,
                 context,
-                page,
+                api: context.request,
                 userAgent,
                 proxyUrl,
-                cookieHeader,
                 headers: {
                     'accept-language': capturedHeaders['accept-language'] || 'en-US,en;q=0.9',
                     origin: capturedHeaders.origin || REDDIT_ORIGIN,
@@ -563,6 +572,28 @@ async function createVerifiedSession({ proxyUrl, seedUrl }) {
     throw new Error(`Unable to verify a Reddit session for ${seedUrl}.`);
 }
 
+async function waitForVerifiedApiAccess(page, verificationUrl) {
+    const deadline = Date.now() + SESSION_VERIFY_TIMEOUT_MS;
+
+    while (Date.now() < deadline) {
+        const status = await page.evaluate(async (url) => {
+            const response = await fetch(url, {
+                credentials: 'include',
+                headers: { accept: 'application/json, text/plain, */*' },
+            }).catch(() => null);
+            return response?.status ?? 0;
+        }, verificationUrl).catch(() => 0);
+
+        if (status === 200) {
+            return status;
+        }
+
+        await page.waitForTimeout(SESSION_VERIFY_INTERVAL_MS);
+    }
+
+    return 0;
+}
+
 async function fetchJsonWithSession({
     state: runState,
     url,
@@ -570,29 +601,27 @@ async function fetchJsonWithSession({
     seedUrl,
 }) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-        const response = await gotScraping.get(url, {
-            throwHttpErrors: false,
-            proxyUrl: runState.session.proxyUrl,
-            timeout: { request: 30000 },
+        const response = await runState.session.api.get(url, {
+            failOnStatusCode: false,
             headers: {
                 'user-agent': runState.session.userAgent,
                 accept: JSON_ACCEPT_HEADER,
                 'accept-language': runState.session.headers['accept-language'],
                 origin: runState.session.headers.origin,
                 referer: referer || runState.session.headers.referer,
-                cookie: runState.session.cookieHeader,
             },
         });
+        const statusCode = response.status();
 
-        if (response.statusCode === 200) {
+        if (statusCode === 200) {
             try {
-                return JSON.parse(response.body);
+                return await response.json();
             } catch (error) {
                 throw new Error(`Invalid JSON from ${url}: ${error.message}`);
             }
         }
 
-        if (response.statusCode === 403 && attempt === 1) {
+        if (statusCode === 403 && attempt === 1) {
             log.warning('Received 403 from Reddit JSON endpoint, refreshing browser session.', { url });
             await closeSession(runState.session);
             const currentState = runState;
@@ -603,7 +632,7 @@ async function fetchJsonWithSession({
             continue;
         }
 
-        throw new Error(`Request failed with status ${response.statusCode} for ${url}.`);
+        throw new Error(`Request failed with status ${statusCode} for ${url}.`);
     }
 
     throw new Error(`Unable to fetch ${url} after retrying the verified session.`);
@@ -664,17 +693,31 @@ function normalizeRedditUrl(rawUrl) {
     }
 }
 
-function buildListingUrl(baseUrl, { sort: sortParam, time: timeParam, after }) {
-    const url = new URL(`${baseUrl}.json`);
-    url.searchParams.set('raw_json', '1');
-    if (sortParam) {
-        url.searchParams.set('sort', sortParam);
+function buildListingUrl(baseUrl, {
+    sort: sortParam,
+    time: timeParam,
+    after,
+    limit,
+    count,
+}) {
+    const url = new URL(baseUrl);
+    const normalizedSort = normalizeSort(sortParam);
+
+    if (normalizedSort && normalizedSort !== 'hot') {
+        url.pathname = `${url.pathname}/${normalizedSort}`.replace(/\/+/g, '/');
     }
-    if (sortParam === 'top' && timeParam) {
+
+    url.pathname = `${url.pathname}.json`.replace(/\/+/g, '/');
+    url.searchParams.set('raw_json', '1');
+    url.searchParams.set('limit', String(limit ?? 100));
+    if (normalizedSort === 'top' && timeParam) {
         url.searchParams.set('t', timeParam);
     }
     if (after) {
         url.searchParams.set('after', after);
+    }
+    if (Number.isFinite(count) && count > 0) {
+        url.searchParams.set('count', String(count));
     }
     return url.toString();
 }
@@ -691,7 +734,12 @@ function buildVerificationUrl(seedUrl) {
         return buildPostJsonUrl(seedUrl);
     }
 
-    return buildListingUrl(seedUrl, { sort: 'new', time: 'all' });
+    return buildListingUrl(seedUrl, {
+        sort: 'new',
+        time: 'all',
+        limit: 1,
+        count: 0,
+    });
 }
 
 function buildMoreChildrenUrl(linkId, childrenIds) {
@@ -817,7 +865,7 @@ function nonEmptyString(value) {
 
 function compactRecord(record) {
     return Object.fromEntries(Object.entries(record).filter(([, value]) => {
-        if (value === null || value === undefined || value === '') {
+        if (value === undefined || value === '') {
             return false;
         }
 
@@ -837,6 +885,40 @@ function chunk(items, size) {
     }
 
     return chunks;
+}
+
+function normalizeSort(sortValue) {
+    if (typeof sortValue !== 'string' || sortValue.trim() === '') {
+        return 'new';
+    }
+
+    return sortValue.trim().toLowerCase();
+}
+
+function firstFiniteInteger(...values) {
+    for (const value of values) {
+        const numericValue = Number(value);
+        if (Number.isFinite(numericValue)) {
+            return numericValue;
+        }
+    }
+
+    return undefined;
+}
+
+async function runTasksWithConcurrency(tasks, concurrency) {
+    const queue = [...tasks];
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+        while (queue.length > 0) {
+            const task = queue.shift();
+            if (!task) {
+                return;
+            }
+            await task();
+        }
+    });
+
+    await Promise.all(workers);
 }
 
 function toPlaywrightProxy(proxyUrl) {
