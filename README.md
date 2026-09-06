@@ -1,324 +1,276 @@
-# Reddit Community Scraper
+## What does Reddit Community Scraper do?
 
-Extract Reddit posts and comments from subreddits, user feeds, and direct thread URLs in a structured dataset. Collect titles, text, engagement metrics, community metadata, comment depth, author details, and source references for research, monitoring, and analysis.
+Reddit Community Scraper collects structured posts and comments from public Reddit communities. Enter subreddit, user profile, or direct post URLs and receive fast records containing text, authors, communities, links, media, engagement, moderation flags, and timestamps.
 
-## Features
+Use the Actor for community research, content analysis, competitor monitoring, creator research, moderation studies, and reporting datasets. Control post and comment counts, sorting, time range, NSFW handling, post age, and proxy configuration.
 
-- **Subreddit collection** — Gather recent posts from one or more Reddit communities
-- **Thread comment extraction** — Collect top-level comments and nested replies from each post
-- **User feed support** — Pull post activity from Reddit user profile URLs
-- **Rich metadata output** — Save author, community, engagement, moderation, flair, and timestamp fields
-- **Clean datasets** — Skip duplicate records and omit null or empty values from saved items
-- **Flexible limits** — Control how many posts and comments to collect in each run
+## Why use Reddit Community Scraper?
 
-## Use Cases
+- **Collect posts and discussions together** - Save the original post and its comments as separate, structured dataset records.
+- **Support several Reddit source types** - Process communities, public user profiles, direct post threads, or mixed URL lists in one run.
+- **Keep useful context** - Comment records include parent post information, while post records include community, author, media, link, and engagement details when available.
+- **Focus the dataset** - Set post and comment limits, request newest-first activity, restrict posts by age, skip comments, or exclude NSFW content.
+- **Prepare data for analysis** - Export the dataset as JSON, CSV, Excel, XML, or connect it to another workflow through Apify integrations and APIs.
 
-### Community Research
-Track what specific Reddit communities are discussing right now. Use structured post and comment data to study trends, recurring questions, and audience language.
+## What data can you extract from Reddit?
 
-### Competitive Monitoring
-Watch how people talk about products, services, and industries inside target subreddits. Capture both original posts and comment responses for a fuller view of sentiment and objections.
+The dataset includes `post` and `comment` records. Fields appear when Reddit provides the corresponding information, so metadata can vary by item.
 
-### Content Analysis
-Build datasets for topic clustering, moderation research, or engagement analysis. The actor saves community and author context alongside each record for easier downstream filtering.
+| Data area | Important fields | Description |
+|-----------|------------------|-------------|
+| Record identity | `dataType`, `id`, `parsedId` | Identifies whether the item is a post or comment and provides its Reddit identifiers. |
+| Source links | `url`, `permalink`, `sourceUrl` | Direct item URL, relative permalink, and URL used as the run source. |
+| Text | `title`, `body`, `html` | Post title and post or comment content, including formatted content when available. |
+| Author | `username`, `userId`, `postAuthor` | Author information for the item and, on comments, the parent post author. |
+| Community | `communityName`, `parsedCommunityName`, `subredditId` | Community name and Reddit community identifier. |
+| Thread context | `postId`, `parsedPostId`, `postTitle`, `postUrl`, `parentId`, `depth` | Parent post and nesting information. |
+| Engagement | `numberOfComments`, `upVotes`, `ups`, `downs`, `upVoteRatio`, `controversiality` | Scores, vote counts, ratios, and comment counts when available. |
+| Links and media | `domain`, `link`, `thumbnailUrl`, `imageUrls`, `mediaType` | External links, domains, thumbnails, image URLs, and derived media type. |
+| Community metadata | `flair`, `authorFlairText`, `authorFlairRichtext`, `category`, `discussionType` | Flair and other metadata when exposed by Reddit. |
+| Status flags | `isVideo`, `isAd`, `isSelf`, `isPinned`, `isStickied`, `isLocked`, `isSpoiler`, `isArchived`, `over18` | Content, moderation, and visibility flags. |
+| Dates and provenance | `createdAt`, `editedAt`, `scrapedAt`, `retrievalSource` | Creation and edit times, collection time, and source category for the record. |
 
-### User Activity Review
-Collect recent post activity from public Reddit user profiles. This is useful for creator research, outreach preparation, and niche account monitoring.
+## How to use Reddit Community Scraper
 
----
+1. Open the Actor in Apify Console.
+2. Add one or more public Reddit URLs to `startUrls`.
+3. Set the number of posts and comments you want to collect.
+4. Choose sorting, time, age, NSFW, and comment options as needed.
+5. Run the Actor and review the dataset preview.
+6. Export the results or connect the dataset to a workflow.
+
+A subreddit URL is the simplest starting point. Use a direct post URL for one discussion, or a user profile URL for recent public activity from one account.
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | Yes | Community example in actor input | Reddit URLs to scrape. Supports subreddit URLs, user profile URLs, and direct post URLs. |
-| `maxPostCount` | Integer | No | `4` | Maximum number of posts to save across the run. |
-| `maxCommentsPerPost` | Integer | No | `2` | Maximum number of comments to save for each post. Set `0` to skip comments. |
-| `skipComments` | Boolean | No | `false` | Skip comment extraction entirely. |
-| `sort` | String | No | `"new"` | Sort order for subreddit listings. |
-| `time` | String | No | `"all"` | Time filter used with supported sort modes. |
-| `includeNSFW` | Boolean | No | `false` | Include NSFW posts in the results. |
-| `maxPostAgeDays` | Integer | No | — | Only save posts newer than the specified number of days. |
-| `proxy` | Object | No | Residential prefill | Proxy settings for higher-volume runs. |
+| `startUrls` | Array | Yes | Actor example URL | Reddit URLs to process. Supports subreddit URLs, public user profile URLs, and direct post URLs. |
+| `maxPostCount` | Integer | No | `4` | Maximum number of posts to save across all supplied sources. Set to `0` to skip posts. |
+| `maxCommentsPerPost` | Integer | No | `2` | Maximum number of comments to save for each post. Set to `0` to skip comments. |
+| `skipComments` | Boolean | No | `false` | Skip comment collection entirely when set to `true`. |
+| `sort` | String | No | `"new"` | Accepted sort preference. The selected public data source returns newest-first results; unsupported ranking preferences are reported in the run log. |
+| `time` | String | No | `"all"` | Optional date window for supported time-based requests: `hour`, `day`, `week`, `month`, `year`, or `all`. |
+| `includeNSFW` | Boolean | No | `false` | Include posts marked as NSFW. |
+| `maxPostAgeDays` | Integer | No | Not set | Save only posts created within the last specified number of days. |
+| `proxy` | Object | No | Apify Proxy prefill | Proxy configuration for repeated or higher-volume runs. |
 
----
+These are runtime limits. Availability depends on the supplied URLs, public visibility, thread contents, and the current coverage of the public data source. Engagement values may lag behind live Reddit values.
 
 ## Output Data
 
-Each dataset item is either a `post` record or a `comment` record.
+Each dataset item is a JSON object. Key output fields are listed below.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `dataType` | String | Record type: `post` or `comment` |
-| `id` | String | Reddit full identifier such as `t3_...` or `t1_...` |
-| `parsedId` | String | Short Reddit item ID |
-| `url` | String | Absolute Reddit URL for the record |
-| `permalink` | String | Relative Reddit permalink |
-| `title` | String | Post title |
-| `body` | String | Post or comment text content |
-| `html` | String | HTML version of the text content when available |
-| `username` | String | Author username |
-| `userId` | String | Author full Reddit identifier |
-| `communityName` | String | Community name such as `r/GrowthHacking` |
-| `parsedCommunityName` | String | Community slug without the `r/` prefix |
-| `subredditId` | String | Reddit community identifier |
-| `postId` | String | Parent post full identifier for comment records |
-| `parsedPostId` | String | Parent post short ID for comment records |
-| `postTitle` | String | Parent post title for comment records |
-| `postAuthor` | String | Parent post author for comment records |
-| `postUrl` | String | Parent post URL for comment records |
-| `parentId` | String | Parent item identifier for comment records |
-| `numberOfComments` | Integer | Total comment count on a post |
-| `depth` | Integer | Comment nesting depth |
-| `upVotes` | Integer | Score shown for the record |
-| `ups` | Integer | Upvote count when available |
-| `downs` | Integer | Downvote count when available |
-| `upVoteRatio` | Number | Post upvote ratio |
-| `controversiality` | Integer | Comment controversiality indicator |
-| `flair` | String | Post flair text |
-| `authorFlairText` | String | Comment author flair text |
-| `authorFlairRichtext` | String | Combined rich-text author flair content |
-| `domain` | String | Post domain value |
-| `link` | String | External link for link posts |
-| `thumbnailUrl` | String | Thumbnail URL or Reddit thumbnail marker |
-| `imageUrls` | Array | Extracted preview or gallery image URLs |
-| `mediaType` | String | Derived content type such as `text`, `image`, `video`, or `link` |
-| `totalAwardsReceived` | Integer | Number of awards received |
-| `gilded` | Integer | Gilded count |
-| `isVideo` | Boolean | Whether the post is a video |
-| `isAd` | Boolean | Whether the post is promoted |
-| `isSelf` | Boolean | Whether the post is a self-post |
-| `isPinned` | Boolean | Whether the post is pinned |
-| `isStickied` | Boolean | Whether the record is stickied |
-| `isLocked` | Boolean | Whether the record is locked |
-| `isSpoiler` | Boolean | Whether the post is marked as spoiler |
-| `isArchived` | Boolean | Whether the record is archived |
-| `isCollapsed` | Boolean | Whether the comment is collapsed |
-| `isSubmitter` | Boolean | Whether the comment author is the original poster |
-| `over18` | Boolean | NSFW flag |
-| `authorIsBlocked` | Boolean | Author blocked flag when exposed |
-| `authorPremium` | Boolean | Reddit premium flag for the author |
-| `distinguished` | String | Moderator or admin distinction value |
-| `discussionType` | String | Post discussion type when present |
-| `category` | String | Category value when present |
-| `removedByCategory` | String | Removal category when exposed |
-| `createdAt` | String | Creation timestamp in ISO 8601 format |
-| `editedAt` | String | Edit timestamp in ISO 8601 format |
-| `scrapedAt` | String | Extraction timestamp in ISO 8601 format |
-| `sourceUrl` | String | Source URL from the input run |
-| `retrievalSource` | String | Extraction path used for the record |
+| `dataType` | String | Either `post` or `comment`. |
+| `id` | String | Full Reddit identifier, such as `t3_...` for a post or `t1_...` for a comment. |
+| `parsedId` | String | Short Reddit item identifier. |
+| `url` | String | Absolute URL for the post or comment. |
+| `title` | String | Post title. Usually absent from comment records. |
+| `body` | String | Post or comment text. |
+| `username` | String | Author username when available. |
+| `communityName` | String | Community name, such as `r/GrowthHacking`. |
+| `postId` | String | Parent post identifier for comment records. |
+| `postTitle` | String | Parent post title for comment records. |
+| `parentId` | String | Immediate parent identifier for comments. |
+| `depth` | Integer | Comment nesting depth. |
+| `upVotes` | Integer | Score shown for the item. |
+| `numberOfComments` | Integer | Comment count associated with a post. |
+| `link` | String | External link for link posts, when available. |
+| `imageUrls` | Array | Preview or gallery image URLs, when available. |
+| `mediaType` | String | Content type such as `text`, `image`, `video`, or `link`. |
+| `createdAt` | String | Creation time in ISO 8601 format. |
+| `scrapedAt` | String | Collection time in ISO 8601 format. |
+| `sourceUrl` | String | Reddit URL that produced the record. |
+| `retrievalSource` | String | Source category used for the record, such as a comment thread. |
 
----
+Additional fields can include `ups`, `downs`, `upVoteRatio`, `flair`, awards, author flags, moderation flags, archive status, and edit time. Missing values are omitted.
 
 ## Usage Examples
 
-### Scrape a Subreddit
+### Scrape a subreddit
 
-Collect recent posts and comments from one subreddit:
-
-```json
-{
-    "startUrls": [
-        { "url": "https://www.reddit.com/r/GrowthHacking/" }
-    ],
-    "maxPostCount": 20,
-    "maxCommentsPerPost": 10,
-    "sort": "new"
-}
-```
-
-### Scrape Multiple Communities
-
-Collect posts from several subreddits in one run:
+Collect new posts and a small number of comments from one community:
 
 ```json
 {
-    "startUrls": [
-        { "url": "https://www.reddit.com/r/technology/" },
-        { "url": "https://www.reddit.com/r/startups/" }
-    ],
-    "maxPostCount": 30,
-    "maxCommentsPerPost": 5,
-    "sort": "top",
-    "time": "week"
+  "startUrls": [
+    {
+      "url": "https://www.reddit.com/r/GrowthHacking/"
+    }
+  ],
+  "maxPostCount": 20,
+  "maxCommentsPerPost": 10,
+  "sort": "new"
 }
 ```
 
-### Scrape a Direct Post Thread
+### Scrape multiple communities
 
-Collect a single thread and its comments:
+Compare recent activity from several communities in one dataset:
 
 ```json
 {
-    "startUrls": [
-        {
-            "url": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/"
-        }
-    ],
-    "maxPostCount": 1,
-    "maxCommentsPerPost": 50
+  "startUrls": [
+    {
+      "url": "https://www.reddit.com/r/technology/"
+    },
+    {
+      "url": "https://www.reddit.com/r/startups/"
+    }
+  ],
+  "maxPostCount": 30,
+  "maxCommentsPerPost": 5,
+  "sort": "top",
+  "time": "week",
+  "maxPostAgeDays": 30
 }
 ```
 
-### Scrape a User Feed
+### Scrape a direct post thread
 
-Collect recent posts from a Reddit user profile:
+Collect one discussion and its comments. A direct post URL is useful for focused research or monitoring a known thread:
 
 ```json
 {
-    "startUrls": [
-        { "url": "https://www.reddit.com/user/example_user/" }
-    ],
-    "maxPostCount": 15,
-    "skipComments": true
+  "startUrls": [
+    {
+      "url": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/"
+    }
+  ],
+  "maxPostCount": 1,
+  "maxCommentsPerPost": 50
 }
 ```
 
----
+### Scrape a Reddit user profile
+
+Collect public posts from a user profile without downloading comments:
+
+```json
+{
+  "startUrls": [
+    {
+      "url": "https://www.reddit.com/user/example_user/"
+    }
+  ],
+  "maxPostCount": 15,
+  "skipComments": true
+}
+```
 
 ## Sample Output
 
+This comment shows a typical item. Fields vary because Reddit does not expose the same metadata on every record.
+
 ```json
 {
-    "dataType": "comment",
-    "id": "t1_opaxdor",
-    "parsedId": "opaxdor",
-    "url": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/opaxdor/",
-    "permalink": "/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/opaxdor/",
-    "parentId": "t3_1tuorhf",
-    "postId": "t3_1tuorhf",
-    "parsedPostId": "1tuorhf",
-    "postTitle": "Best inbound ai sdr tools in 2026 or are we all just paying for better dashboards?",
-    "postAuthor": "GoldTap9957",
-    "postUrl": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/",
-    "username": "LeaderAtLeading",
-    "userId": "t2_2c0mv5otpl",
-    "communityName": "r/GrowthHacking",
-    "parsedCommunityName": "GrowthHacking",
-    "subredditId": "t5_2vpgj",
-    "body": "Most are dashboards with LLMs glued on. Real signal is still manual to verify.",
-    "html": "<div class=\"md\"><p>Most are dashboards with LLMs glued on. Real signal is still manual to verify.</p></div>",
-    "depth": 0,
-    "upVotes": 1,
-    "ups": 1,
-    "downs": 0,
-    "controversiality": 0,
-    "totalAwardsReceived": 0,
-    "isSubmitter": false,
-    "isStickied": false,
-    "isLocked": false,
-    "isArchived": false,
-    "isCollapsed": false,
-    "authorIsBlocked": false,
-    "authorPremium": true,
-    "createdAt": "2026-06-02T12:06:29.000Z",
-    "scrapedAt": "2026-06-02T13:43:02.535Z",
-    "sourceUrl": "https://www.reddit.com/r/GrowthHacking",
-    "retrievalSource": "comment_thread"
+  "dataType": "comment",
+  "id": "t1_opaxdor",
+  "parsedId": "opaxdor",
+  "url": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/opaxdor/",
+  "permalink": "/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/opaxdor/",
+  "parentId": "t3_1tuorhf",
+  "postId": "t3_1tuorhf",
+  "parsedPostId": "1tuorhf",
+  "postTitle": "Best inbound ai sdr tools in 2026 or are we all just paying for better dashboards?",
+  "postAuthor": "GoldTap9957",
+  "postUrl": "https://www.reddit.com/r/GrowthHacking/comments/1tuorhf/best_inbound_ai_sdr_tools_in_2026_or_are_we_all/",
+  "username": "LeaderAtLeading",
+  "userId": "t2_2c0mv5otpl",
+  "communityName": "r/GrowthHacking",
+  "parsedCommunityName": "GrowthHacking",
+  "subredditId": "t5_2vpgj",
+  "body": "Most are dashboards with LLMs glued on. Real signal is still manual to verify.",
+  "html": "<div class=\"md\"><p>Most are dashboards with LLMs glued on. Real signal is still manual to verify.</p></div>",
+  "depth": 0,
+  "upVotes": 1,
+  "ups": 1,
+  "downs": 0,
+  "controversiality": 0,
+  "totalAwardsReceived": 0,
+  "isSubmitter": false,
+  "isStickied": false,
+  "isLocked": false,
+  "isArchived": false,
+  "isCollapsed": false,
+  "authorIsBlocked": false,
+  "authorPremium": true,
+  "createdAt": "2026-06-02T12:06:29.000Z",
+  "scrapedAt": "2026-06-02T13:43:02.535Z",
+  "sourceUrl": "https://www.reddit.com/r/GrowthHacking",
+  "retrievalSource": "comment_thread"
 }
 ```
-
----
 
 ## Tips for Best Results
 
-### Choose Strong Source URLs
+- **Start with a small run** - Test one subreddit or post with a low `maxPostCount` before collecting a larger dataset.
+- **Use direct URLs for focused work** - A direct post URL avoids collecting unrelated community posts when you only need one discussion.
+- **Choose sorting deliberately** - Use `new` for newest activity. Other accepted sort values are preserved for input compatibility, but results are returned newest-first rather than ranked by live Reddit score.
+- **Limit comments for speed and size** - Use `skipComments: true` for post-only monitoring, or set `maxCommentsPerPost` for the depth you need.
+- **Use `maxPostAgeDays` for recent research** - This helps with trend monitoring and recurring runs.
+- **Review content settings** - Keep `includeNSFW` disabled unless your use case requires it.
+- **Use proxy settings when needed** - Apify Proxy is optional for the selected source, but can help stabilize larger or repeated runs.
+- **Expect sparse metadata** - Deleted authors, private profiles, removed content, and unavailable media can result in missing fields.
 
-- Use direct subreddit, user, or post URLs from `www.reddit.com`
-- Start with a small `maxPostCount` when validating a new target
-- Use direct post URLs when you care most about one specific thread
+## Integrations and Export Formats
 
-### Control Dataset Size
+- **Apify API** - Read dataset items programmatically after a run.
+- **Google Sheets** - Review posts and comments in a spreadsheet.
+- **Webhooks** - Notify another service when a run or dataset is ready.
+- **Make or Zapier** - Send Reddit records into reporting, alerts, or enrichment workflows.
+- **JSON** - Use structured records in applications, analysis pipelines, and AI data workflows.
+- **CSV and Excel** - Open the dataset in spreadsheet tools for filtering and reporting.
+- **XML** - Export records for systems that require XML input.
 
-- Keep `maxCommentsPerPost` low for fast monitoring runs
-- Increase comment limits only when thread depth matters to your analysis
-- Use `skipComments: true` when you only need post-level data
-
-### Improve Signal Quality
-
-- Use `sort: "top"` with a `time` filter for high-engagement posts
-- Use `maxPostAgeDays` to focus on fresh discussions
-- Leave `includeNSFW` disabled unless that content is required
-
-### Proxy Configuration
-
-For larger or more sensitive runs, configure Apify Proxy in the actor input:
-
-```json
-{
-    "proxy": {
-        "useApifyProxy": true,
-        "apifyProxyGroups": ["RESIDENTIAL"]
-    }
-}
-```
-
----
-
-## Integrations
-
-Connect your Reddit dataset with:
-
-- **Google Sheets** — Review community activity in a familiar spreadsheet workflow
-- **Airtable** — Build searchable records of posts and comments
-- **Slack** — Share noteworthy thread activity with your team
-- **Webhooks** — Send new records into your own systems
-- **Make** — Automate monitoring and reporting flows
-- **Zapier** — Trigger downstream actions from dataset exports
-
-### Export Formats
-
-- **JSON** — For structured application workflows
-- **CSV** — For spreadsheets and bulk analysis
-- **Excel** — For reporting and review
-- **XML** — For system integrations that require XML
-
----
+Schedule recurring runs in Apify Console for community monitoring and fresh content collection.
 
 ## Frequently Asked Questions
 
-### What kinds of Reddit URLs can I use?
+### What Reddit URLs can I use?
 
-You can provide subreddit URLs, user profile URLs, or direct thread URLs. Mixed inputs are supported in the same run.
+You can use subreddit URLs, public Reddit user profile URLs, and direct post URLs. The `startUrls` array can contain mixed source types in the same run.
 
-### Does the actor collect comments?
+### Does the Actor collect comments?
 
-Yes. Comments are collected for saved posts unless you set `skipComments` to `true` or set `maxCommentsPerPost` to `0`.
+Yes. Comments are collected for saved posts unless `skipComments` is `true` or `maxCommentsPerPost` is set to `0`.
 
-### How are duplicate records handled?
+### Can I collect only recent posts?
 
-The actor tracks seen post and comment IDs during the run and skips repeat records before saving them.
+Yes. Set `maxPostAgeDays` to the number of days to include. The actor applies this filter locally after the source returns available records.
 
-### Why do some fields appear only on certain items?
+### Why are some fields missing?
 
-Reddit does not expose every field on every post or comment. Empty values are omitted from saved records to keep the dataset cleaner.
+Public Reddit records are not uniform. Deleted users, removed posts, private content, and unavailable engagement details can produce sparse records. Engagement values may also be delayed in the source archive.
 
-### Can I focus on only recent posts?
 
-Yes. Use `maxPostAgeDays` to restrict the run to newer posts.
+### Can I collect posts without comments?
 
-### What happens when a thread has more hidden comments?
+Yes. Set `skipComments` to `true` or set `maxCommentsPerPost` to `0`.
 
-The actor continues expanding thread comments until it reaches your per-post comment limit or the thread has no more retrievable comments.
+### Can I export the dataset to CSV or Excel?
 
-### Do I need a proxy for every run?
+Yes. Apify datasets can be downloaded as JSON, CSV, Excel, XML, and other supported formats. They can also be accessed through the Apify API or connected to integrations.
 
-Not always. Smaller local runs can work without a proxy, while larger or repeated collection is more reliable with Apify Proxy enabled.
+### Can I schedule recurring Reddit collection?
 
----
+Yes. Create an Apify schedule and choose the frequency that fits your monitoring workflow. Use `maxPostAgeDays` when each run should focus on fresh posts.
+
+### Is scraping Reddit data legal?
+
+Public data collection can involve legal, privacy, and platform-policy requirements. You are responsible for complying with Reddit's terms, applicable laws, and any restrictions that apply to your use of the data.
+
+## Related Actors
+
+- [Reddit Comments Scraper](https://apify.com/shahidirfan/reddit-comments-scraper) - Collect Reddit comment data when your workflow is focused specifically on comment threads.
+
 
 ## Support
 
-For issues or feature requests, contact support through the Apify Console.
-
-### Resources
-
-- [Apify Documentation](https://docs.apify.com/)
-- [API Reference](https://docs.apify.com/api/v2)
-- [Scheduling Runs](https://docs.apify.com/schedules)
-
----
+For issues or feature requests, use the Issues tab on the Actor page or contact the developer through Apify. Include the source URL type, input settings, run ID, and a short description of the problem.
 
 ## Legal Notice
 
-This actor is designed for legitimate data collection purposes. Users are responsible for ensuring compliance with Reddit's terms of service and applicable laws. Use data responsibly and respect platform limits.
+This Actor is intended for responsible collection of publicly available Reddit data. Users are responsible for complying with Reddit's terms, Apify policies, privacy requirements, copyright rules, and applicable laws. Do not use collected data for harassment, unauthorized profiling, spam, or other harmful activity. Respect content removal requests, platform limits, and Reddit users' rights.

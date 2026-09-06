@@ -1,23 +1,13 @@
-# Specify the base Docker image. You can read more about
-# the available images at https://crawlee.dev/docs/guides/docker-images
-# Using Firefox image for stealthy scraping
-FROM apify/actor-node-playwright-firefox:24-1.59.1
+# HTTP-only image for the Arctic Shift Reddit data provider.
+FROM apify/actor-node:22
 
-# Check preinstalled packages
-RUN npm ls @crawlee/core apify puppeteer playwright
+# Copy dependency metadata first to speed up rebuilds.
+COPY --chown=myuser:myuser package*.json Dockerfile ./
 
-# Copy dependency metadata and the Playwright version check first
-# to speed up the build using Docker layer cache.
-COPY --chown=myuser:myuser package*.json Dockerfile check-playwright-version.mjs ./
-
-# Check Playwright version is the same as the one from base image.
-RUN node check-playwright-version.mjs
-
-# Install NPM packages, skip optional and development dependencies to
-# keep the image small. Avoid logging too much and print the dependency
-# tree for debugging
+# impit installs its platform-native Rust binary through optional dependencies.
 RUN npm --quiet set progress=false \
-    && npm install --omit=dev --omit=optional \
+    && npm install --omit=dev \
+    && node -e "import('impit').then(() => console.log('impit native module verified'))" \
     && echo "Installed NPM packages:" \
     && (npm list --omit=dev --all || true) \
     && echo "Node.js version:" \
@@ -26,9 +16,6 @@ RUN npm --quiet set progress=false \
     && npm --version \
     && rm -r ~/.npm
 
-# Next, copy the remaining files and directories with the source code.
-# Since we do this after NPM install, quick build will be really fast
-# for most source file changes.
 COPY --chown=myuser:myuser . ./
 
 CMD ["npm", "start", "--silent"]

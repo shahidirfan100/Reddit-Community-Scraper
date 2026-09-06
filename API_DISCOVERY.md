@@ -1,60 +1,131 @@
-## Existing Actor Audit
-- Current inputs drive subreddit URLs, user URLs, and direct post URLs.
-- Current output saves two record types: `post` and `comment`.
-- Existing post fields: `id`, `parsedId`, `url`, `username`, `userId`, `title`, `communityName`, `parsedCommunityName`, `body`, `html`, `link`, `numberOfComments`, `flair`, `upVotes`, `upVoteRatio`, `isVideo`, `isAd`, `over18`, `thumbnailUrl`, `imageUrls`, `createdAt`, `scrapedAt`, `dataType`.
-- Existing comment fields: `id`, `parsedId`, `url`, `postId`, `parentId`, `username`, `userId`, `category`, `communityName`, `body`, `createdAt`, `scrapedAt`, `upVotes`, `numberOfreplies`, `html`, `dataType`.
+# Reddit API Discovery and Source Decision
 
-## Missing Fields Worth Adding
-- Post metadata: `permalink`, `subredditId`, `domain`, `mediaType`, `ups`, `downs`, `isSelf`, `isPinned`, `isStickied`, `isLocked`, `isSpoiler`, `isArchived`, `authorPremium`, `authorIsBlocked`, `distinguished`, `discussionType`, `category`, `removedByCategory`, `editedAt`, `totalAwardsReceived`, `gilded`.
-- Comment metadata: `permalink`, `parsedPostId`, `postTitle`, `postAuthor`, `postUrl`, `parsedCommunityName`, `subredditId`, `depth`, `ups`, `downs`, `controversiality`, `isSubmitter`, `isStickied`, `isLocked`, `isArchived`, `isCollapsed`, `authorPremium`, `authorIsBlocked`, `authorFlairText`, `authorFlairRichtext`, `distinguished`, `editedAt`, `totalAwardsReceived`.
-- Operational fields: `sourceUrl`, `retrievalSource`.
+## Existing actor audit
 
-## URLScan Discovery
-- Searched `https://urlscan.io/api/v1/search/?q=domain:reddit.com` first, per workflow.
-- Public scan search results were too broad and not useful for replaying a specific subreddit thread in this environment.
-- No scan result provided a richer or easier endpoint than Reddit's own JSON endpoints once a verified browser session was established.
+The actor accepts subreddit, user profile, and direct post URLs through `startUrls`. It writes two dataset record types: `post` and `comment`. The public input and output field names are preserved by the Arctic Shift adapter.
 
-## Selected API
-- Endpoint: `https://www.reddit.com/r/<subreddit>/.json?raw_json=1&sort=<sort>&after=<token>`
-- Method: `GET`
-- Auth: No login, but Reddit requires a browser-verified session cookie before the JSON responds with `200` instead of `403`.
-- Pagination: `data.after`
-- Fields available: listing metadata plus full `t3` post objects with dozens of scalar fields and nested media/preview structures.
-- Fields currently missing in actor: all post metadata listed above.
-- Field count: well over 40 useful post-level fields vs roughly 20 previously saved.
+The previous implementation depended on a browser session and then replayed Reddit `.json` endpoints. That path failed in Apify with repeated `403 Blocked` responses and browser verification timeouts, including when a residential proxy was configured. Switching from `www.reddit.com` to `old.reddit.com` did not remove the block. Direct requests to old Reddit also returned login HTML or 403 responses.
 
-## Supporting APIs
-- Endpoint: `https://www.reddit.com/r/<subreddit>/comments/<post-id>/<slug>/.json?raw_json=1`
-- Method: `GET`
-- Auth: Same browser-verified session cookie.
-- Purpose: fetches the post body plus the first page of thread comments with nested replies.
+## Discovery results
 
-- Endpoint: `https://www.reddit.com/api/morechildren.json?api_type=json&link_id=<t3_id>&children=<comma-separated-comment-ids>&limit_children=false&raw_json=1`
-- Method: `GET`
-- Auth: Same browser-verified session cookie.
-- Purpose: expands `kind: "more"` placeholders so larger threads can be completed without HTML parsing.
+| Candidate | Transport | Live probe | Coverage | Pagination | Decision |
+|---|---|---:|---|---|---|
+| Reddit `www` `.json` | Reddit public JSON | 403 from the actor environment | Rich posts and comments when allowed | Reddit `after` and `morechildren` | Rejected as primary because access depends on a browser session and proxy reputation |
+| Reddit `old` `.json` | Reddit public JSON | 403/login HTML in direct tests | Rich posts and comments when allowed | Reddit `after` and `morechildren` | Rejected as primary; it is not reliably less protected |
+| Patchright plus Reddit JSON | Browser plus JSON replay | Repeated verification timeout/403 in Apify | Rich when the session works | Reddit cursors | Removed; the browser adds startup cost without solving the upstream block |
+| Reddit subreddit RSS | Public RSS | Returned current GrowthHacking items in a direct probe | Recent title, author, body, permalink | Shallow recent feed only | Optional freshness fallback, not contract-complete |
+| PullPush | Archive API | Rate limited during probes | Historical posts/comments | Time and size parameters | Rejected as primary because availability and freshness are inconsistent |
+| Arctic Shift | Public archive query API | Returned current posts and comments as JSON | Rich Reddit-shaped records, posts, comments, IDs, user and subreddit filters | Date windows, `limit`, `after`, `before` | Selected primary source |
+| FetchLayer Reddit SDK | Hosted commercial API | Requires a FetchLayer API key | Broadest endpoint surface | Provider-defined | Potential paid fallback, not added without credentials and cost approval |
+| YARS | Python requests scraper | Calls Reddit `.json` endpoints | Posts, comments, users | Reddit cursors | Rejected because it inherits the same Reddit block |
+| ScrapiReddit | Python requests scraper | Calls Reddit public JSON | Listings, comments, media | Reddit cursors | Rejected because it inherits the same Reddit block |
+| `reddit-json-scraper` | Python requests scraper | Calls Reddit public JSON | Posts, comments, media | Reddit cursors | Rejected because it inherits the same Reddit block |
+| Reddit local proxy | Go proxy to Reddit JSON | Requires a separate residential machine/IP | Reddit-shaped JSON | Reddit cursors | Not suitable as an Apify dependency; it still depends on Reddit access |
 
-- Endpoint: `https://www.reddit.com/user/<username>/.json?raw_json=1&after=<token>`
-- Method: `GET`
-- Auth: Same browser-verified session cookie.
-- Purpose: supports user profile feeds with the same listing structure as subreddit pages.
+## Selected source
 
-## Why This API Won
-- Returns JSON directly: yes.
-- Has more than 15 useful fields: yes.
-- No credentialed login required: yes, only a live verified browser session.
-- Has pagination: yes, via `after` and `morechildren`.
-- Extends current fields: yes, for both posts and comments.
-- Score: 80+ using the updater rubric.
+- Provider: Arctic Shift
+- Base URL: `https://arctic-shift.photon-reddit.com`
+- Authentication: None observed
+- Post listing: `/api/posts/search`
+- Direct post lookup: `/api/posts/ids`
+- Comment listing: `/api/comments/search?link_id=t3_<post-id>`
+- Post and comment HTML: `md2html=true`
+- Post pagination: `sort=desc`, `before=<ISO date>`, with ID deduplication
+- Comment pagination: `sort=desc`, `before=<ISO date>`, with ID deduplication
+- Maximum documented post/comment search page size: 100, with `auto` available on the service
+- Comment tree endpoint: `/api/comments/tree?link_id=t3_<post-id>` exists, but flat comment search gives a smaller and more predictable response for the actor's per-post limit
 
-## Rejected Candidates
-- `https://api.reddit.com/...` rejected because direct HTTP requests returned `403 Blocked`.
-- `https://old.reddit.com/.../.json` rejected because it also returned `403` and exposed no richer data.
-- `https://www.reddit.com/svc/shreddit/comments/<post-id>` rejected because it returned HTML rather than a stable comment JSON shape.
-- Full HTML parsing rejected because it exposes fewer fields and does not satisfy the API-first conversion goal.
+### Request examples
 
-## Runtime Notes
-- A browser session can fetch subreddit listing JSON and post thread JSON successfully with `fetch(..., { credentials: 'include' })`.
-- The actor can stay API-based for extraction after the browser bootstrap by replaying the same endpoints with `gotScraping` plus the verified cookie header.
-- Duplicate handling is required because nested replies and `morechildren` expansion can surface the same comment more than once if the queue is replayed after pagination retries.
-- Null-heavy records should be compacted before dataset writes because many Reddit fields are sparse and would otherwise clutter the output with empty values.
+```text
+/api/posts/search?subreddit=GrowthHacking&sort=desc&limit=20&md2html=true
+/api/posts/search?author=some_user&sort=desc&limit=20&md2html=true
+/api/posts/ids?ids=1w8ozeg&md2html=true
+/api/comments/search?link_id=t3_1w8ozeg&sort=desc&limit=20&md2html=true
+```
+
+## Evidence from live probes
+
+A probe on 2026-09-06 returned a current-looking GrowthHacking post with:
+
+- `created_utc` at approximately 07:05 UTC
+- `retrieved_on` approximately 25 seconds later
+- title, author, subreddit, post ID, body, score, comment count, URL, and generated HTML
+
+The same service returned current comments from GrowthHacking with author, body, post ID, parent ID, score, subreddit, and creation time. Direct post ID lookup also returned the full Reddit-shaped post metadata object.
+
+This proves that Arctic Shift can ingest recent data, but it is not a guarantee of real-time availability or uptime.
+
+## Field coverage
+
+Arctic Shift returned enough fields to preserve the current actor's mapping, including:
+
+- Post identity: `id`, `name` derived as `t3_<id>`, `url`, `permalink` derived when omitted
+- Text: `title`, `selftext`, generated `selftext_html`
+- Author and community: `author`, `author_fullname`, `subreddit`, `subreddit_id`, derived `subreddit_name_prefixed`
+- Engagement: `score`, `ups`, `downs`, `upvote_ratio`, `num_comments`
+- Classification and moderation: `is_self`, `is_video`, `post_hint`, `over_18`, `spoiler`, `stickied`, `locked`, `archived`, `distinguished`, `removed_by_category`
+- Media and links when present: `url`, `url_overridden_by_dest`, `domain`, `thumbnail`, `preview`, `media_metadata`
+- Dates: `created_utc`, `edited`, `retrieved_on`
+- Comment identity and context: `id`, derived `name`, `link_id`, `parent_id`, `author`, `author_fullname`, `body`, generated `body_html`, `subreddit`, `subreddit_id`, `score`, `created_utc`
+
+Some fields are sparse or unavailable in archive records. Missing values are omitted or mapped to the same defaults as before. `depth` is derived from parent IDs when the parent is present in the response. `postTitle`, `postAuthor`, and `postUrl` are filled from the parent post kept in memory.
+
+## Input behavior and compatibility
+
+The actor keeps these existing input names:
+
+- `startUrls`
+- `maxPostCount`
+- `maxCommentsPerPost`
+- `skipComments`
+- `sort`
+- `time`
+- `includeNSFW`
+- `maxPostAgeDays`
+- `proxy`
+
+Arctic Shift orders records chronologically. The actor accepts the existing sort values for compatibility, but `new` and `hot` are the only values that map naturally to newest-first retrieval. Other sort values produce newest-first results and a warning. For `top` and `comments`, `time` is used as a date window rather than as a score-ranking instruction.
+
+`maxPostAgeDays` remains enforced locally. Multiple targets continue to share the global post limit. Comments are fetched concurrently with a bounded worker pool and are capped by `maxCommentsPerPost`.
+
+## Why the browser was removed
+
+The actor no longer needs a Reddit cookie, JavaScript challenge, browser fingerprint, or `morechildren` request. Arctic Shift is a separate public data service, so Reddit's web edge block does not affect the primary request path. Removing the browser also reduces cold-start time, image size, memory use, and the repeated failure loop seen in Apify logs.
+
+The actor still uses one shared Impit client for connection reuse and Chrome-compatible TLS behavior. A configured Apify proxy is honored, but no proxy is required for the selected provider.
+
+## Resilience behavior
+
+The adapter:
+
+- Reuses one HTTP client for the run.
+- Validates JSON before reading `data`.
+- Retries network errors, HTTP 408, 429, and 5xx responses only.
+- Uses `Retry-After` and Arctic Shift rate-limit headers when present, with a bounded delay.
+- Uses date-window pagination with deduplication instead of pretending the provider has Reddit's opaque cursor.
+- Stops cleanly on empty results and reports provider failures instead of returning a false successful empty run.
+- Does not log cookies, authorization headers, proxy credentials, or full response bodies.
+
+## Limitations
+
+Arctic Shift documents that it has no uptime or performance guarantee and may dynamically rate limit complex queries. The service also notes that scores and comment counts can lag, with engagement values generally becoming more accurate after roughly 36 hours. The actor therefore provides fast post/comment collection, but live vote counts should not be treated as authoritative.
+
+The Reddit RSS feed remains a possible future freshness overlay. It is intentionally not used as the main adapter because it is shallow, has unreliable access under blocking conditions, lacks full pagination, and does not provide the actor's complete metadata or comment contract.
+
+## GitHub research references
+
+- [datavorous/yars](https://github.com/datavorous/yars) - established Python scraper, but uses Reddit `.json` requests and recommends rotating proxies.
+- [vewaxio/ScrapiReddit](https://github.com/vewaxio/ScrapiReddit) - maintained Python scraper with retries and caching, but uses the same public Reddit JSON endpoints.
+- [0anxt/reddit-json-scraper](https://github.com/0anxt/reddit-json-scraper) - no-auth public JSON scraper, subject to the same Reddit edge response.
+- [fetchlayer-dev/reddit-scraper-js](https://github.com/fetchlayer-dev/reddit-scraper-js) - JavaScript SDK for a hosted paid provider; requires an external API key.
+- [ArthurHeitmann/arctic_shift](https://github.com/ArthurHeitmann/arctic_shift) - open-source Reddit archive and public query API selected for this actor.
+- [kolegadev/reddit-scraper-local-proxy](https://github.com/kolegadev/reddit-scraper-local-proxy) - local Go proxy that still depends on a residential IP outside Apify.
+
+## Rejected API details
+
+- `api.reddit.com` and public `www`/`old` `.json` endpoints were rejected after 403 or login HTML responses from the actor environment.
+- `www.reddit.com/svc/shreddit/...` was rejected because it returned HTML rather than a stable JSON contract.
+- PullPush was rejected as the primary live source after rate-limited probes and because it is an archive with variable freshness.
+- URLScan domain search was checked, but broad public scans did not reveal a stable Reddit endpoint that was more usable than the selected independent provider.

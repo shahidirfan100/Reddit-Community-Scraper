@@ -9,32 +9,30 @@
       "description": "List of Reddit URLs to scrape. Supports subreddits (r/example), user profiles (u/username), or specific posts.",
       "editor": "requestListSources",
       "example": [
-        { "url": "https://www.reddit.com/r/programming/" },
-        { "url": "https://www.reddit.com/r/funny/" },
-        { "url": "https://www.reddit.com/u/someuser/" }
+        { "url": "https://old.reddit.com/r/programming/" },
+        { "url": "https://old.reddit.com/r/funny/" },
+        { "url": "https://old.reddit.com/u/someuser/" }
       ],
       "prefill": [
-        { "url": "https://www.reddit.com/r/GrowthHacking/" }
+        { "url": "https://old.reddit.com/r/GrowthHacking/" }
       ],
       "default": [
-        { "url": "https://www.reddit.com/r/GrowthHacking/" }
+        { "url": "https://old.reddit.com/r/GrowthHacking/" }
       ]
     },
     "maxPostCount": {
       "title": "📊 Maximum Posts",
       "type": "integer",
-      "description": "Maximum number of posts to scrape across all sources (0-10000).",
+      "description": "Maximum number of posts to scrape across all sources. Use 0 to skip posts.",
       "minimum": 0,
-      "maximum": 10000,
       "prefill": 4,
       "default": 4
     },
     "maxCommentsPerPost": {
       "title": "💬 Comments Per Post",
       "type": "integer",
-      "description": "Maximum number of comments to scrape per post (0-1000). Set to 0 to skip comments entirely.",
+      "description": "Maximum number of comments to scrape per post. Set to 0 to skip comments entirely.",
       "minimum": 0,
-      "maximum": 1000,
       "prefill": 2,
       "default": 2
     },
