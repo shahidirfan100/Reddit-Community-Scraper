@@ -25,7 +25,6 @@
       "type": "integer",
       "description": "Maximum number of posts to scrape across all sources. Use 0 to skip posts.",
       "minimum": 0,
-      "prefill": 4,
       "default": 4
     },
     "maxCommentsPerPost": {
@@ -33,14 +32,12 @@
       "type": "integer",
       "description": "Maximum number of comments to scrape per post. Set to 0 to skip comments entirely.",
       "minimum": 0,
-      "prefill": 2,
       "default": 2
     },
     "skipComments": {
       "title": "🚫 Skip Comments",
       "type": "boolean",
       "description": "Skip scraping comments from posts to speed up the process.",
-      "prefill": false,
       "default": false
     },
     "sort": {
@@ -50,7 +47,6 @@
       "editor": "select",
       "enum": ["hot", "new", "top", "rising", "relevance", "best", "comments"],
       "enumTitles": ["Hot", "New", "Top", "Rising", "Relevance", "Best", "Comments"],
-      "prefill": "new",
       "default": "new"
     },
     "time": {
@@ -60,14 +56,12 @@
       "editor": "select",
       "enum": ["hour", "day", "week", "month", "year", "all"],
       "enumTitles": ["Past Hour", "Past Day", "Past Week", "Past Month", "Past Year", "All Time"],
-      "prefill": "all",
       "default": "all"
     },
     "includeNSFW": {
       "title": "🔞 Include NSFW Content",
       "type": "boolean",
       "description": "Include NSFW (Not Safe For Work) posts in results.",
-      "prefill": false,
       "default": false
     },
     "maxPostAgeDays": {
@@ -80,12 +74,8 @@
       "title": "🌐 Proxy Configuration",
       "type": "object",
       "description": "Proxy settings for the scraper. Recommended for high-volume scraping to avoid rate limits.",
-      "editor": "proxy",
-      "prefill": { 
-      "useApifyProxy": true,
-      "apifyProxyGroups": ["RESIDENTIAL"]
-    }
+      "editor": "proxy"
     }
   },
-  "required": ["startUrls"]
+  "required": []
 }
