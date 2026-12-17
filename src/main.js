@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { Actor, log } from 'apify';
 import { Impit } from 'impit';
 
@@ -14,8 +12,7 @@ const DATASET_BATCH_SIZE = 50;
 
 await Actor.init();
 
-const actorInput = await Actor.getInput();
-const input = actorInput ?? await readLocalInput();
+const input = (await Actor.getInput()) ?? {};
 const maxPostCount = firstNonNegativeInteger(
     input.maxPostCount,
     input.resultsWanted,
@@ -36,8 +33,8 @@ const {
     includeNSFW = false,
     maxPostAgeDays = null,
     skipComments = false,
-    proxy: proxyInput,
 } = input;
+const proxyInput = input.proxyConfiguration ?? input.proxy;
 
 if (!Array.isArray(startUrls) || startUrls.length === 0) {
     throw new Error('Missing required input: startUrls must contain at least one Reddit URL.');
@@ -130,10 +127,13 @@ try {
         targetsProcessed: normalizedTargets.length,
         retrievalSource: 'arctic_shift',
     });
+} catch (error) {
+    log.error('Actor run failed.', { message: error?.message || String(error) });
+    throw error;
 } finally {
     await flushPendingRecords(state);
-    await Actor.exit();
 }
+await Actor.exit();
 
 async function processListingTarget({ target, postsLimit, state: runState }) {
     let before = null;
@@ -982,11 +982,3 @@ async function runTasksWithConcurrency(tasks, concurrency) {
     await Promise.all(workers);
 }
 
-async function readLocalInput() {
-    try {
-        const raw = await readFile(new URL('../input.json', import.meta.url), 'utf8');
-        return JSON.parse(raw);
-    } catch {
-        return {};
-    }
-}

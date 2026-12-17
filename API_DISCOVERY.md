@@ -84,7 +84,7 @@ The actor keeps these existing input names:
 - `time`
 - `includeNSFW`
 - `maxPostAgeDays`
-- `proxy`
+- `proxyConfiguration`
 
 Arctic Shift orders records chronologically. The actor accepts the existing sort values for compatibility, but `new` and `hot` are the only values that map naturally to newest-first retrieval. Other sort values produce newest-first results and a warning. For `top` and `comments`, `time` is used as a date window rather than as a score-ranking instruction.
 

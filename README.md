@@ -45,7 +45,7 @@ A subreddit URL is the simplest starting point. Use a direct post URL for one di
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrls` | Array | Yes | Actor example URL | Reddit URLs to process. Supports subreddit URLs, public user profile URLs, and direct post URLs. |
+| `startUrls` | Array | No | Example subreddit URL | Reddit URLs to process. Supports subreddit URLs, public user profile URLs, and direct post URLs. |
 | `maxPostCount` | Integer | No | `4` | Maximum number of posts to save across all supplied sources. Set to `0` to skip posts. |
 | `maxCommentsPerPost` | Integer | No | `2` | Maximum number of comments to save for each post. Set to `0` to skip comments. |
 | `skipComments` | Boolean | No | `false` | Skip comment collection entirely when set to `true`. |
@@ -53,7 +53,7 @@ A subreddit URL is the simplest starting point. Use a direct post URL for one di
 | `time` | String | No | `"all"` | Optional date window for supported time-based requests: `hour`, `day`, `week`, `month`, `year`, or `all`. |
 | `includeNSFW` | Boolean | No | `false` | Include posts marked as NSFW. |
 | `maxPostAgeDays` | Integer | No | Not set | Save only posts created within the last specified number of days. |
-| `proxy` | Object | No | Apify Proxy prefill | Proxy configuration for repeated or higher-volume runs. |
+| `proxyConfiguration` | Object | No | Not set | Proxy configuration for repeated or higher-volume runs. |
 
 These are runtime limits. Availability depends on the supplied URLs, public visibility, thread contents, and the current coverage of the public data source. Engagement values may lag behind live Reddit values.
 

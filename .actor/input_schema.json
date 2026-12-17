@@ -70,7 +70,7 @@
       "description": "Only scrape posts created within the last N days. Leave empty for no age limit.",
       "minimum": 1
     },
-    "proxy": {
+    "proxyConfiguration": {
       "title": "🌐 Proxy Configuration",
       "type": "object",
       "description": "Proxy settings for the scraper. Recommended for high-volume scraping to avoid rate limits.",

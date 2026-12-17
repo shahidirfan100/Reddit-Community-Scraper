@@ -4,14 +4,14 @@
     "type": "module",
     "description": "Comprehensive Reddit scraper that extracts posts, comments, communities, and users from Reddit using the JSON API.",
     "dependencies": {
-        "apify": "^3.7.2",
-        "impit": "^0.14.4"
+        "apify": "^4.0.0",
+        "impit": "^0.14.10"
     },
     "devDependencies": {
-        "@apify/eslint-config": "^2.0.0",
-        "eslint": "^9.29.0",
-        "eslint-config-prettier": "^10.1.5",
-        "prettier": "^3.5.3"
+        "@apify/eslint-config": "^2.0.6",
+        "eslint": "^9.39.5",
+        "eslint-config-prettier": "^10.2.0",
+        "prettier": "^3.10.3"
     },
     "scripts": {
         "start": "node src/main.js",
